@@ -1,0 +1,5 @@
+to compile: arm-none-eabi-gcc -mcpu=cortex-a15 -marm -g -nostdlib -nostartfiles -T linker.ld boot.S main.c -o boot.elf
+
+arm-none-eabi-readelf -a boot.elf > boot_readelf.txt
+
+arm-none-eabi-objdump -D boot.elf > boot_dis.txt

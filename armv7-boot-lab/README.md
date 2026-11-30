@@ -1,0 +1,369 @@
+# ARMv7 Boot Lab
+
+Learn how an ARMv7-A processor boots by writing every instruction yourself,
+in assembly, and watching every register in GDB.
+
+Everything runs on **QEMU's `virt` board with a Cortex-A15**. It behaves like
+a real ARMv7 chip: the CPU wakes up at address `0x0` in flash, in SVC mode,
+with the MMU and caches off and no stack. Nothing runs before your code.
+
+| Lesson | Topic | You will see |
+|---|---|---|
+| 1 | Reset | The first instruction at `0x0`, the reset vector table, CPSR/SCTLR/MIDR at power-on, why PC reads as `+8` |
+| 2 | Modes and stacks | Six different `sp` registers (banked), copying `.data` to RAM, zeroing `.bss`, a recursive function on the stack |
+| 3 | Exceptions | VBAR, a vector table in RAM, catching SVC / undefined / data abort with a full register dump |
+| 4 | MMU | Building a page table by hand, enabling the MMU and caches, one RAM location at two virtual addresses, translation and permission faults |
+
+---
+
+## 1. Install the tools
+
+You need an ARM cross-assembler, QEMU, GDB and `make`.
+
+**Ubuntu / Debian / Windows (WSL with Ubuntu):**
+
+```sh
+sudo apt install gcc-arm-none-eabi qemu-system-arm gdb-multiarch make
+```
+
+**macOS (Homebrew):**
+
+```sh
+brew install --cask gcc-arm-embedded     # includes arm-none-eabi-gdb
+brew install qemu make
+```
+
+**Any Linux without root:** download the xPack builds of
+`arm-none-eabi-gcc` and `qemu-arm` from github.com/xpack-dev-tools, unpack
+them, and add their `bin/` folders to your `PATH`. The lab was tested with
+GCC 14.2.1 and QEMU 8.2.6.
+
+Check:
+
+```sh
+arm-none-eabi-gcc --version
+qemu-system-arm --version
+gdb-multiarch --version      # or arm-none-eabi-gdb --version
+```
+
+---
+
+## 2. Quick start
+
+```sh
+make              # builds build/lesson1..4.elf and .bin
+make run L=1      # run lesson 1. Quit QEMU with Ctrl-A then X
+```
+
+Debugging needs two terminals:
+
+```sh
+# terminal 1: start the CPU frozen at the reset vector
+make debug L=1
+
+# terminal 2: attach GDB
+make gdb L=1
+(gdb) stepi       # execute one instruction
+(gdb) regs        # all core registers + decoded CPSR
+```
+
+Other targets: `make dis L=N` (disassembly), `make clean`.
+`build/lessonN.map` shows where the linker put every symbol.
+
+---
+
+## 3. The board
+
+```
+Address        What                       Used for
+-------------  -------------------------  ------------------------------------
+0x0000_0000    Flash, 64 MB (read-only)   vector table, code, constants, .data initial values
+0x0900_0000    PL011 UART                 printing (our only output)
+0x4000_0000    RAM, 128 MB                .data, .bss, stacks, RAM vector table, page table
+```
+
+How the image is laid out (`common/linker.ld`):
+
+```
+FLASH 0x0000_0000                    RAM 0x4000_0000
+┌────────────────────┐               ┌─────────────────────┐
+│ .vectors (reset)   │               │ .data  ◄──── copied │──┐
+│ .text  (code)      │               │ .bss   (zeroed)     │  │ init_ram
+│ .rodata (strings)  │               │ page table (L4)     │  │
+│ .data load image ──┼───────────────┘                     │  │
+└────────────────────┘               │ stacks: SVC SYS UND │◄─┘
+                                     │         ABT IRQ FIQ │ init_stacks
+                                     └─────────────────────┘
+```
+
+---
+
+## 4. Project layout
+
+```
+common/platform.h     addresses, mode numbers, SCTLR bits
+common/linker.ld      memory regions and section placement
+common/uart.S         print routines (leaf functions, no stack needed)
+common/startup.S      init_stacks, init_ram          <- read in Lesson 2
+common/exceptions.S   RAM vector table, VBAR, handlers, register dump <- Lesson 3
+lessonN-*/boot.S      each lesson's reset vector table and main code
+gdb/debug.gdb         GDB setup + custom commands
+```
+
+Every lesson links all of `common/`. Each lesson's `boot.S` starts with a
+comment block explaining its goal and what to try in GDB.
+
+---
+
+## 5. Lessons
+
+### Lesson 1: Reset (`lesson1-reset/boot.S`)
+
+The vector table sits at `0x0`. Only the reset slot does anything; the other
+seven are `b .` (branch to self), because no exceptions are expected yet.
+There is no RAM setup and no stack, so the code only calls leaf routines.
+
+Expected output (abridged):
+
+```
+CPSR  = 0x600001D3   mode: SVC (supervisor)
+MIDR  = 0x414FC0F0
+SCTLR = 0x00C50078
+VBAR  = 0x00000000
+address of 'here' = 0x0000007C   PC read at 'here' = 0x00000084
+```
+
+What it tells you:
+
+- `CPSR ... 0x1D3`: mode `0x13` = SVC, I and F bits set (IRQ and FIQ masked). This is the reset state.
+- `SCTLR` bit 0 = 0: MMU off. Bits 2 and 12 = 0: caches off.
+- `PC` reads 8 bytes ahead of the instruction in ARM state.
+
+**In GDB:** `make debug L=1`, then `make gdb L=1`:
+
+```
+(gdb) info registers pc       # 0x0: the very first instruction
+(gdb) stepi                   # the branch to reset_handler
+(gdb) cpsr                    # decoded reset state
+(gdb) sctlr                   # MMU/caches off
+(gdb) stepi 20                # keep stepping and watch registers change
+```
+
+**Exercises:**
+
+1. Change the first vector to `b .` and run in GDB. Where does the CPU sit?
+2. Print `CTR` (`mrc p15, 0, r1, c0, c0, 1`) and work out the cache line size from it.
+3. Switch `.arm` to `.thumb` for one routine and see what `mov r5, pc` reports.
+
+### Lesson 2: Modes, banked registers, stacks (`lesson2-modes-stacks/boot.S`)
+
+Read `common/startup.S` first. It sets a stack for each mode by switching
+CPSR into that mode and writing `sp`, then copies `.data` and clears `.bss`.
+
+Expected output (abridged):
+
+```
+  FIQ sp = 0x40006080
+  IRQ sp = 0x40005080
+  ...
+  SVC sp = 0x40001080
+  'magic' lives at 0x40000000   value = 0xCAFEF00D
+  'zeroed' (.bss) = 0x00000000
+  10!        = 0x00375F00
+```
+
+**In GDB:**
+
+```
+(gdb) break after_setup
+(gdb) continue
+(gdb) banked                  # SP and LR of every mode at once
+(gdb) x/wx &magic             # .data variable, now in RAM
+(gdb) break fact_base
+(gdb) continue
+(gdb) x/24wx $sp              # 10 saved {r4, lr} pairs: the recursion on the stack
+```
+
+**Exercises:**
+
+1. Comment out `bl init_ram`. What does `magic` read as now, and why?
+2. Shrink `STACK_SIZE` to `0x40` (in both `platform.h` and `linker.ld`) and
+   run `factorial(10)`. The SVC stack is the lowest one, so watch `$sp` in GDB
+   walk below `_stack_bottom` and over your `.bss` variables. Nothing stops it.
+3. Make `init_stacks` leave IRQ and FIQ unmasked. Why is that dangerous before
+   handlers exist?
+
+### Lesson 3: Exceptions (`lesson3-exceptions/boot.S`)
+
+Read `common/exceptions.S` first. `install_vectors` copies a table of
+`ldr pc, [pc, #24]` slots plus handler addresses into RAM, then points VBAR
+at it. The main code switches to SYS mode, loads `0x11111111`,
+`0x22222222`, ... into r1-r12, and triggers three exceptions.
+
+Expected output (one of the three):
+
+```
+>>> DATA ABORT exception
+  instruction at     = 0x0000012C
+  DFSR (fault status)= 0x00000001   (alignment fault)
+  DFAR (fault addr)  = 0x40000001
+  r0  = 0x00000000   r1  = 0x40000001   r2  = 0x22222222   r3  = 0x33333333
+  ...
+  SPSR = 0x600001DF   interrupted mode: SYS (system)
+  CPSR = 0x600001D7   handler mode:     ABT (abort)
+```
+
+Things to notice:
+
+- The register values survive: the handler saves them, prints them, restores them.
+- **SPSR** holds the CPSR of the interrupted code (SYS, `0x1F`).
+- Each handler fixes up LR differently before returning (table in `exceptions.S`).
+- The main code runs in SYS mode so that `svc` doesn't overwrite its own LR.
+
+**In GDB:**
+
+```
+(gdb) break test_svc
+(gdb) continue
+(gdb) regs                    # SYS mode, patterns in r1-r12
+(gdb) stepi                   # take the exception
+(gdb) cpsr                    # now SVC mode, I masked
+(gdb) p/x $lr                 # address after the svc
+(gdb) x/2i $VBAR+8            # the RAM vector slot that was used
+(gdb) break exc_dabt
+(gdb) continue
+(gdb) fault                   # DFSR/DFAR before the handler prints them
+```
+
+**Exercises:**
+
+1. Change the data abort return from `sub lr, lr, #4` to `#8`. What happens and why?
+2. Execute a floating-point instruction: put `.fpu neon-vfpv4` above it, then
+   `vadd.f32 s0, s0, s1`. The FPU is off at reset, so it raises Undefined
+   Instruction. Then enable it (CPACR bits 20-23, then FPEXC.EN via `vmsr fpexc`)
+   and run it again.
+3. Make the SVC handler return a value: put `svc_number * 2` into the saved r0
+   slot in the frame (`str rX, [r4]`) and print r0 after the `svc`.
+
+### Lesson 4: Page tables and MMU (`lesson4-mmu/boot.S`)
+
+Builds a 4096-entry table of 1 MB sections, enables the MMU and caches, then:
+
+- maps VA `0x8000_0000` to the same physical RAM as VA `0x4000_0000`,
+- writes through one address and reads through the other,
+- asks the hardware to translate (`ATS1CPR` → `PAR`),
+- takes a translation fault (unmapped VA) and a permission fault (AP = no access).
+
+Expected output (abridged):
+
+```
+  MMU is ON. SCTLR    = 0x00C5187D
+  VA 0x40000000   holds 0x12345678
+  VA 0x80000000   holds 0x12345678
+  hardware translation of alias (PAR) = 0x40000200
+  DFSR (fault status)= 0x00000005   (translation fault, section)
+  DFSR (fault status)= 0x0000000D   (permission fault, section)
+```
+
+**In GDB:**
+
+```
+(gdb) break mmu_now_on
+(gdb) continue
+(gdb) sctlr                   # M, C, Z, I now ON
+(gdb) sysregs                 # TTBR0, TTBCR, DACR, VBAR ...
+(gdb) va2pa 0x80000000        # → 0x40000000
+(gdb) x/4wx 0x80000000        # GDB reads through the MMU
+(gdb) x/wx (int)&ttb + 0x800*4   # the raw descriptor for VA 0x80000000
+```
+
+To see the identity-mapping requirement for yourself, break on `enable_mmu`
+and `stepi` across the `mcr ... c1, c0, 0` that sets SCTLR.M.
+
+**Exercises:**
+
+1. Remove the flash mapping (0x000-0x03F). Predict the result, then run it.
+   (Hint: what does the very next instruction fetch need?)
+2. Map VA `0xC000_0000` to the UART and print through that address instead.
+3. Make the flash sections read-only (set AP[2], bit 15) and try writing to `0x0`.
+4. Jump to the unmapped VA: `ldr pc, =0xA0000000`. This time it is a
+   *prefetch* abort (the fetch failed, not a load). Use `fault` to see IFSR/IFAR.
+5. Replace one 1 MB section with a second-level table of 4 KB pages.
+
+---
+
+## 6. GDB cheat sheet
+
+Custom commands from `gdb/debug.gdb` (`help user-defined` lists them):
+
+| Command | Shows |
+|---|---|
+| `regs` | r0-r15 + decoded CPSR |
+| `cpsr` | flags N Z C V, masks A I F, ARM/Thumb, mode name |
+| `banked` | SP and LR of every mode, plus FIQ's private r8-r12 |
+| `sysregs` | MIDR, SCTLR, VBAR, TTBR0, TTBCR, DACR, PAR, CPACR, CTR, CLIDR + fault registers |
+| `sctlr` | MMU, alignment, caches, branch prediction, vector location |
+| `fault` | DFSR, DFAR, IFSR, IFAR |
+| `va2pa ADDR` | virtual → physical through the current page tables |
+
+Built-in commands worth knowing:
+
+| Command | Does |
+|---|---|
+| `stepi` / `si` | one instruction (follows `bl`) |
+| `nexti` / `ni` | one instruction (steps over `bl`) |
+| `break label` / `hbreak label` | software / hardware breakpoint |
+| `continue` / `c` | run to the next breakpoint |
+| `info registers` | core registers |
+| `info all-registers` | everything, including VFP/NEON and every CP15 register |
+| `p/x $SCTLR` | any system register by name |
+| `p/t $cpsr` | CPSR in binary |
+| `x/8wx ADDR` | 8 words of memory in hex |
+| `x/10i $pc` | disassemble the next 10 instructions |
+| `layout regs` | split screen with live registers (if your GDB has TUI) |
+| `monitor info registers` | QEMU's own register view |
+| `monitor info mtree` | QEMU's physical memory map |
+
+`banked` works by changing CPSR.mode from GDB and switching it back. Use it
+only after `init_stacks` has run, otherwise every SP is just 0.
+
+---
+
+## 7. Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| No output at all | Wrong board flags. Use `-M virt -cpu cortex-a15 -bios file.bin` (the Makefile does this) |
+| `make gdb` says "Connection refused" | Start `make debug L=N` in the other terminal first |
+| GDB shows `??` instead of labels | You loaded the `.bin`. Use the `.elf` (the Makefile does) |
+| `Error: bad immediate value for offset` | Offset too big for one instruction. Add it with `add` first |
+| `invalid literal constant: pool needs to be closer` | Add `.ltorg` after a nearby `b` or `bx lr` |
+| Hangs after enabling the MMU | The code you are running is not identity mapped |
+
+---
+
+## 8. From QEMU to real hardware
+
+The same ARMv7 concepts apply to real boards, with differences you'll have to
+handle yourself:
+
+- **UART:** must be configured (clocks, baud rate, pin functions). QEMU's works
+  out of the box.
+- **RAM:** on real SoCs, DDR must be initialised before use, usually by a boot
+  ROM or first-stage loader.
+- **Where you start:** a Raspberry Pi 2 (Cortex-A7) is started by GPU firmware,
+  which loads your image into RAM (in 32-bit mode, `kernel7.img`). You never
+  see the true reset. A BeagleBone Black (Cortex-A8) runs a ROM bootloader first.
+- **Caches:** QEMU doesn't model them. On hardware, the invalidation and barrier
+  sequence in `enable_mmu` really matters; Cortex-A9 also needs a data-cache
+  invalidate by set/way before enabling.
+- **Debugging:** use JTAG + OpenOCD + GDB instead of QEMU's GDB server. The
+  custom GDB commands that read system registers by name depend on QEMU, so on
+  hardware read them with `mrc` in your code or through OpenOCD.
+
+## References
+
+- ARM Architecture Reference Manual, ARMv7-A and ARMv7-R edition (ARM DDI 0406):
+  the definitive source for every register and instruction used here.
+- ARM Cortex-A Series Programmer's Guide (ARM DEN 0013): the readable companion.
+- Cortex-A15 Technical Reference Manual: reset values and implementation details.
