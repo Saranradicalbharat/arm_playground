@@ -5,6 +5,7 @@
 #   make debug L=1       start lesson 1 frozen at the reset vector, wait for GDB
 #   make gdb   L=1       (second terminal) attach GDB to it
 #   make dis   L=1       show the disassembly with addresses
+#   make view  L=1       live register viewer (QEMU + GDB in one screen)
 #   make clean
 
 CROSS   ?= arm-none-eabi-
@@ -26,7 +27,7 @@ CFLAGS  := -mcpu=cortex-a15 -marm -g -Icommon -nostdlib -nostartfiles \
 
 QEMU_FLAGS = -M virt -cpu cortex-a15 -m 128M -nographic -bios $(BUILD)/lesson$(L).bin
 
-.PHONY: all run debug gdb dis clean
+.PHONY: all run debug gdb dis view clean
 .SECONDARY:     # keep the .elf files (GDB needs them for symbols)
 all: $(foreach n,$(NUMS),$(BUILD)/lesson$(n).elf $(BUILD)/lesson$(n).bin)
 
@@ -50,6 +51,9 @@ debug: $(BUILD)/lesson$(L).bin
 
 gdb: $(BUILD)/lesson$(L).elf
 	$(GDB) -q -x gdb/debug.gdb $<
+
+view: $(BUILD)/lesson$(L).elf
+	python3 tools/armview.py $<
 
 dis: $(BUILD)/lesson$(L).elf
 	$(OBJDUMP) -d $<

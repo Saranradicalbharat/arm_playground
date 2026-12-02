@@ -7,6 +7,13 @@ Everything runs on **QEMU's `virt` board with a Cortex-A15**. It behaves like
 a real ARMv7 chip: the CPU wakes up at address `0x0` in flash, in SVC mode,
 with the MMU and caches off and no stack. Nothing runs before your code.
 
+> **Two editions.** This is the **standard edition**: QEMU runs with
+> `-M virt`, so the CPU starts in SVC mode, as most ARMv7 boot code expects.
+> The **hypervisor edition** (`armv7-boot-lab-hyp`) turns on the A15's
+> Virtualization Extensions (`-M virt,virtualization=on`). There the CPU starts
+> in Hyp mode, lessons 1-4 drop to SVC with `leave_hyp`, and it adds Lesson 5
+> (Hyp mode, HVC, HSR, ERET). Do this edition first.
+
 | Lesson | Topic | You will see |
 |---|---|---|
 | 1 | Reset | The first instruction at `0x0`, the reset vector table, CPSR/SCTLR/MIDR at power-on, why PC reads as `+8` |
@@ -69,6 +76,135 @@ make gdb L=1
 
 Other targets: `make dis L=N` (disassembly), `make clean`.
 `build/lessonN.map` shows where the linker put every symbol.
+
+### Live register viewer (one terminal, no typing `regs`)
+
+```sh
+make view L=1
+```
+
+![armview](tools/armview-screenshot.png)
+
+`tools/armview.py` starts QEMU (paused at reset) and GDB together and shows
+every register on one screen. Each time the CPU stops (`si`, `ni`, a
+breakpoint, Ctrl-C) all panels refresh by themselves, and anything that
+changed since the previous stop is shown in **yellow**.
+
+| Panel | Shows |
+|---|---|
+| Core registers | r0-r15 |
+| CPSR / banked | decoded flags and masks, current mode (`>`), SP and LR of every mode. User and System mode share one SP and LR, so they share a row: it reads `SYS`, or `USR` while the CPU is in User mode. On terminals 130+ wide, also each mode's SPSR (`--` for USR/SYS, which have none) |
+| System registers | SCTLR decoded (MMU, caches, alignment), VBAR, TTBR0, TTBCR, DACR, PAR, fault registers with the fault decoded |
+| Disassembly | instructions around PC (green row), each one's raw encoding (hex or binary), breakpoints (`*`), the source line |
+| Stack | memory from SP upward; `:mem EXPR` shows any other address |
+| GDB console / UART | GDB output and what your program prints |
+
+Type any GDB command at the `(gdb)` prompt at the bottom. Pressing Enter on an
+empty line repeats the last command, so `si` then Enter, Enter, Enter steps
+through the code.
+
+| Key | Action |
+|---|---|
+| F7 / F8 | `stepi` / `nexti` |
+| F5 | `continue` |
+| F6 or Ctrl-C | stop a running CPU |
+| F9 | reset the board (CPU back to `0x0`) |
+| F3 | encoding column: hex → binary → hidden (or `:raw hex`, `:raw bin`, `:raw off`) |
+| F4 | auto-step: one `stepi` every 300 ms (`:speed 100` to change) |
+| F12 | full explanation of the next instruction plus its cheat-sheet entry, in the console |
+| F2 | reload after you rebuild (`make` in another terminal, then F2). Breakpoints are kept |
+| Tab | page with *every* register GDB knows (all CP15, d0-d31 ...) |
+| PgUp / PgDn | scroll the console, or the all-registers page |
+| F1 | help, F10 or `quit` exits |
+
+The encoding column shows each instruction exactly as the CPU fetches it, in
+the same form as `objdump -d`: one 32-bit word for ARM (`E59F0080`), 16-bit
+halfwords for Thumb (`2105`, or `F8DF 200C` for a 32-bit Thumb-2
+instruction). Memory is little-endian, so these are the bytes in memory read
+backwards: `E59F0080` is stored as `80 00 9F E5`. In binary mode
+(`1110 0101 1001 1111 ...`) the first nibble of an ARM instruction is its
+condition code, so `1110` = AL (always) for almost every line.
+
+When the CPU changes mode, the status bar says so, for example
+`mode SYS -> ABT (data abort: alignment fault at 0x40000001)`.
+
+#### What the next instruction will do
+
+Under the highlighted row, armview spells out what the instruction is about
+to do, using the **current** register and memory values:
+
+```
+=> 0x00000108 E3500001  <factorial+4>   cmp r0, #1
+   ↳ flags ← r0 − 1 = 0xA − 1 = 9
+     N=0 Z=0 C=1 V=0  →  r0 > 1 (signed and unsigned)
+     CMP: Sets NZCV from Rn − Op2. Follow with BEQ, BHI, BLT...
+```
+
+| Line | Shows |
+| --- | --- |
+| first (bold) | the operation as a formula, then with the real values, then the result |
+| second (green) | side effects: flags, write-back, SP, where a branch goes |
+| third (magenta) | the matching line from the cheat sheet |
+| red | warnings: a condition that is false (`SKIPPED: LS needs C=0 or Z=1, but C=1 Z=0`), an alignment fault, an unreadable address, divide by zero |
+
+It covers arithmetic, logic, shifts and compares (with the exact NZCV result),
+multiply/divide, DSP and saturating instructions, packed byte/halfword maths,
+bit fields, loads and stores (address, value read or written, write-back),
+`LDM`/`STM`/`PUSH`/`POP`, branches (taken or not, return address), mode
+changes and banked registers, CP15 access (register name, SCTLR bit changes),
+exceptions, and VFP floating point. NEON instructions get a per-lane formula.
+
+The predictions were checked against QEMU: about 20,000 single-steps of random
+ARM and Thumb programs plus all four lessons, comparing every register, the
+flags, memory and the next PC.
+
+- `F12` or `:ref` prints everything into the console: the full explanation plus
+  the cheat-sheet syntax, description and example.
+- `:ref smlad` looks up any instruction.
+- `:explain off` hides the lines (`--no-explain` starts that way).
+
+The reference text comes from `tools/isa-reference.md`, the cheat sheet as
+Markdown. Edit it and your changes show up the next time armview starts. Use
+`--ref FILE` or `$ARMVIEW_REF` to point at another copy. Without the file,
+the formula lines still work; only the reference line is missing.
+
+**Use it on your own programs.** Give it any ARMv7 ELF. It makes the `.bin`
+for QEMU itself, so the ELF/BIN mix-up can't happen:
+
+```sh
+python3 tools/armview.py ~/my_project/boot.elf
+python3 tools/armview.py boot.elf --cpu cortex-a7 --mem 256M
+python3 tools/armview.py boot.elf --pc-color cyan    # next-instruction row colour: green (default), cyan, yellow, white, magenta, orange
+```
+
+To run it from anywhere as `armview`:
+
+```sh
+mkdir -p ~/.local/bin ~/.local/share/armview
+cp tools/armview.py ~/.local/bin/armview
+cp tools/isa-reference.md ~/.local/share/armview/    # the cheat sheet for the reference lines
+chmod +x ~/.local/bin/armview      # open a new terminal, then: armview boot.elf
+```
+
+Notes:
+
+- Needs only Python 3 (already in WSL Ubuntu), `qemu-system-arm`,
+  `gdb-multiarch` and `arm-none-eabi-objcopy`. No pip packages.
+- Use a terminal of at least 120x30 (maximise Windows Terminal). It works down
+  to 90x24 with less detail; at 40+ rows it also shows FIQ r8-r12 and the decoded fault.
+- The VS Code terminal grabs F1 and some other F-keys. There, type the commands
+  instead (`si`, `ni`, `c`, `reset`, `reload`), or use Windows Terminal.
+- Registers can only be read while the CPU is stopped, so during `continue`
+  the panels show the last stop. Use F4 auto-step to watch code run.
+- The banked SP/LR column is read by briefly switching CPSR.mode from the
+  debugger and switching it back. `--no-banked` (or `:banked off`) turns that off.
+- QEMU's GDB connection has no SPSR register. To show it anyway, armview has
+  the CPU run one `mrs r0, spsr` at each stop, in each mode that has an SPSR:
+  it writes that instruction over the one at PC, single-steps it, reads r0, and
+  puts back the instruction, PC and r0. GDB never sees that step, so
+  breakpoints and `continue` behave as usual. It adds about 20 ms per stop.
+  `:spsr off` (or `--no-spsr`) turns it off. The column needs a terminal at
+  least 130 wide; inside a Thumb IT block it shows the last value read.
 
 ---
 
