@@ -183,6 +183,7 @@ To run it from anywhere as `armview`:
 mkdir -p ~/.local/bin ~/.local/share/armview
 cp tools/armview.py ~/.local/bin/armview
 cp tools/isa-reference.md ~/.local/share/armview/    # the cheat sheet for the reference lines
+cp tools/armcache.c tools/qemu-plugin.h ~/.local/share/armview/   # the cache model (--cache)
 chmod +x ~/.local/bin/armview      # open a new terminal, then: armview boot.elf
 ```
 
@@ -205,6 +206,93 @@ Notes:
   breakpoints and `continue` behave as usual. It adds about 20 ms per stop.
   `:spsr off` (or `--no-spsr`) turns it off. The column needs a terminal at
   least 130 wide; inside a Thumb IT block it shows the last value read.
+  Right after a `wfi` or `wfe` the CPU is asleep and can't step until an
+  interrupt arrives, so the column shows `?` there.
+
+#### Cache model (`--cache`)
+
+QEMU doesn't model caches: every access goes straight to memory. With
+`--cache`, armview loads a small QEMU plugin (`tools/armcache.c`) that sends
+every instruction fetch and data access through a model of the Cortex-A15's
+caches, and shows the result in a **Cache model** panel between the console
+and the UART:
+
+```sh
+python3 tools/armview.py build/lesson4.elf --cache
+python3 tools/armview.py boot.elf --cache --l2 1M --l2-ways 16
+```
+
+| Cache | Model |
+|---|---|
+| L1I | 32 KB, 2-way, 64-byte lines (instruction fetches, one lookup per instruction) |
+| L1D | 32 KB, 2-way, 64-byte lines (loads and stores by physical address) |
+| L2 | unified; the chip maker picks the size, so it's `--l2` (default 2M) and `--l2-ways` (default 16) |
+
+All three use LRU replacement and are write-back with write-allocate. Device
+memory such as the UART is never cached.
+
+What you see:
+
+- **The panel:** accesses, hits, misses, hit rate and dirty write-backs per
+  level (yellow = changed by the last step), uncached accesses, write-backs to
+  memory, and what the **last instruction** did. For example
+  `load 0x40000000 L1D miss, L2 hit (set 0 way 1)`, then the line it evicted
+  and whether that line was dirty.
+- **A prediction under the next instruction's explanation**, for loads and
+  stores: `cache: store 0x40000000 will miss L1D (set 0); L2 miss: from memory; evicts ...`.
+- `:cache ADDR` shows where an address sits in each cache and what else is in
+  its set (`*` = dirty). It follows the MMU, so `:cache 0x80000000` in Lesson 4
+  finds the line at physical 0x40000000.
+- `:cache on` keeps the caches on whatever SCTLR says (handy in lessons 1-3,
+  where the MMU is off). `:cache follow` goes back. `:cache reset` empties them
+  and zeroes the counts (F9 does that too: an A15 invalidates its caches at
+  reset). `:cache zero` zeroes only the counts.
+
+By default the caches **follow SCTLR**, as on the real chip. Data is cached
+only with the MMU and the data cache on (`SCTLR.M = 1`, `SCTLR.C = 1`; with the
+MMU off, ARMv7 treats data accesses as Strongly-ordered). Instructions are
+cached when `SCTLR.I = 1`. In Hyp mode it's HSCTLR instead; QEMU's GDB doesn't
+show HSCTLR, so the model assumes its reset state (off). In Lesson 4 you can
+watch every access count as uncached until `enable_mmu` writes SCTLR, and then
+the caches start filling.
+
+Cache maintenance is modelled: `ICIALLU`, `DCIMVAC`, `DCCMVAC`, `DCCMVAU`,
+`DCCIMVAC`, `ICIMVAU`, and the set/way forms `DCISW`, `DCCSW`, `DCCISW`.
+Invalidating a dirty line shows **DIRTY DATA LOST** in red: on a real chip,
+that write would never reach memory.
+
+Limits, so you know what the numbers mean:
+
+1. **It counts; it doesn't change what the program reads.** The model runs
+   beside QEMU's emulation. A missing clean or invalidate still won't give you
+   stale data in QEMU; the panel shows where it would matter.
+2. **Step over SCTLR writes and maintenance by address or set/way** (F7). QEMU
+   8.2's plugin API can't read CPU registers, so armview hands the plugin the
+   register value just before each step. If one of these instructions runs
+   during a `continue`, the panel says so: the maintenance op isn't applied,
+   or the counts used the old SCTLR until the next stop. `ICIALLU`/`ICIALLUIS`
+   need no register and always work.
+3. **No timing.** A miss doesn't slow anything down.
+4. **Approximate.** The real A15 has prefetchers, and its replacement policy
+   isn't exactly LRU, so real hit rates differ somewhat. Single core only.
+
+Setup: the plugin is compiled the first time you use `--cache`, into
+`~/.cache/armview/`. That needs:
+
+- **A C compiler:** `sudo apt install gcc`.
+- **A QEMU built with plugin support.** armview checks this first and tells you
+  if yours isn't. The xPack QEMU 8.2.6 (section 1) has it. If your distribution's
+  `qemu-system-arm` doesn't, keep it for everything else and point armview at
+  the xPack one:
+  `armview boot.elf --cache --qemu ~/xpack-qemu-arm-8.2.6-1/bin/qemu-system-arm`
+- **The plugin header `qemu-plugin.h`.** A copy for QEMU 8.x ships in `tools/`.
+  armview prefers the one that came with your QEMU, if it has one. For a QEMU
+  9 or newer whose plugin API has moved on, put that QEMU's own header next to
+  `armview.py`.
+
+If something is missing, armview says what and runs without the model. You can
+also use the plugin without armview:
+`qemu-system-arm ... -plugin armcache.so,out=FILE,l2=2097152:16:64`.
 
 ---
 
@@ -244,6 +332,10 @@ common/startup.S      init_stacks, init_ram          <- read in Lesson 2
 common/exceptions.S   RAM vector table, VBAR, handlers, register dump <- Lesson 3
 lessonN-*/boot.S      each lesson's reset vector table and main code
 gdb/debug.gdb         GDB setup + custom commands
+tools/armview.py      live register viewer (QEMU + GDB in one screen)
+tools/isa-reference.md  the instruction cheat sheet armview quotes
+tools/armcache.c      cache model plugin for armview --cache
+tools/qemu-plugin.h   QEMU's plugin API header (GPL-2.0-or-later), to build armcache.c
 ```
 
 Every lesson links all of `common/`. Each lesson's `boot.S` starts with a
@@ -469,6 +561,7 @@ only after `init_stacks` has run, otherwise every SP is just 0.
 
 | Symptom | Likely cause |
 |---|---|
+| `--cache`: "built without plugin support" or "didn't load the cache plugin" | Download the xPack QEMU 8.2.6 and add `--qemu PATH/bin/qemu-system-arm`. "no C compiler": `sudo apt install gcc` |
 | No output at all | Wrong board flags. Use `-M virt -cpu cortex-a15 -bios file.bin` (the Makefile does this) |
 | `make gdb` says "Connection refused" | Start `make debug L=N` in the other terminal first |
 | GDB shows `??` instead of labels | You loaded the `.bin`. Use the `.elf` (the Makefile does) |

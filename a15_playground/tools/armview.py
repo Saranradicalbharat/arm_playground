@@ -23,7 +23,9 @@ Requires: python3 (standard library only), qemu-system-arm, gdb-multiarch
 
 import argparse
 import curses
+import hashlib
 import math
+import mmap
 import os
 import queue
 import re
@@ -47,7 +49,7 @@ MODES = {
 }
 # armview's own commands (typed with a leading colon), for a hint when the
 # colon is forgotten and GDB rejects the word
-ARMVIEW_CMDS = {"spsr", "banked", "explain", "ref", "raw", "speed", "mem", "help"}
+ARMVIEW_CMDS = {"cache", "spsr", "banked", "explain", "ref", "raw", "speed", "mem", "help"}
 # custom commands from gdb/debug.gdb, which armview doesn't load
 DEBUG_GDB_CMDS = {
     "regs": "",
@@ -58,6 +60,219 @@ DEBUG_GDB_CMDS = {
     "fault": "",
     "va2pa": "; or type: monitor gva2gpa ADDR",
 }
+class CacheModel:
+    """The shared-memory file of the armcache QEMU plugin (tools/armcache.c):
+    the cache model's counts, the last instruction's cache events, the cache
+    lines themselves, and a few control fields armview writes. Every field is
+    a little-endian uint64; the indexes below follow shm_t in armcache.c."""
+    MAGIC = 0x45484341434D5241
+    NAMES = ("L1I", "L1D", "L2")
+    G0, GW = 3, 6                     # geom_t: size ways line sets line_shift off
+    MODE, SCTLR, PAUSED, PEND_PC, PEND_VAL, PEND_VALID = 21, 22, 23, 24, 25, 26
+    ST0, STW = 27, 4                  # stats_t: acc hit miss wb
+    INSNS, UNC_I, UNC_D, MEM_WB, MAINT_DONE, MAINT_SKIP, SCTLR_STALE = 39, 40, 41, 42, 43, 44, 45
+    LAST_PC, NEV, EV0, EVW, MAXEV = 47, 48, 49, 12, 8
+    EV_FIELDS = ("kind", "addr", "arg", "l1", "l2", "set1", "way1", "evict1",
+                 "set2", "way2", "evict2", "flags")
+    NONE = 0xFFFFFFFFFFFFFFFF
+    KINDS = {1: "fetch", 2: "load", 3: "store", 4: "maint", 5: "sctlr"}
+    RESULTS = {1: "hit", 2: "miss", 3: "uncached", 5: "cleaned", 6: "invalidated",
+               7: "clean+inval", 8: "nothing to do", 9: "DIRTY DATA LOST",
+               10: "not modelled"}
+    OPS = {1: "ICIALLU", 2: "ICIALLUIS", 3: "ICIMVAU", 4: "DCIMVAC", 5: "DCISW", 6: "DCCMVAC",
+           7: "DCCSW", 8: "DCCMVAU", 9: "DCCIMVAC", 10: "DCCISW", 11: "BPIALL", 12: "BPIALLIS",
+           13: "BPIMVA", 100: "SCTLR write"}
+    # (CRn, CRm, opc2) -> op, for MCR p15, 0, Rt, CRn, CRm, opc2
+    CP15_OPS = {(1, 0, 0): 100, (7, 5, 0): 1, (7, 1, 0): 2, (7, 5, 1): 3, (7, 5, 6): 11,
+                (7, 1, 6): 12, (7, 5, 7): 13, (7, 6, 1): 4, (7, 6, 2): 5, (7, 10, 1): 6,
+                (7, 10, 2): 7, (7, 11, 1): 8, (7, 14, 1): 9, (7, 14, 2): 10}
+    MVA_D_OPS = {4, 6, 8, 9}          # D-side by address: the plugin wants the physical address
+
+    def __init__(self, path):
+        self.path = path
+        self.m = None
+
+    def open(self, timeout=5.0, alive=lambda: True):
+        """Map the file once the plugin has initialised it."""
+        end = time.time() + timeout
+        while time.time() < end and alive():
+            try:
+                if os.path.getsize(self.path) >= 8 * self.EV0:
+                    with open(self.path, "r+b") as f:
+                        magic, _, total = struct.unpack("<3Q", f.read(24))
+                        if magic == self.MAGIC and total:
+                            self.m = mmap.mmap(f.fileno(), total)
+                            return True
+            except (OSError, ValueError, struct.error):
+                pass
+            time.sleep(0.05)
+        return False
+
+    def close(self):
+        if self.m:
+            try:
+                self.m.close()
+            except Exception:
+                pass
+            self.m = None
+
+    def get(self, i):
+        return struct.unpack_from("<Q", self.m, 8 * i)[0]
+
+    def put(self, i, v):
+        struct.pack_into("<Q", self.m, 8 * i, v & 0xFFFFFFFFFFFFFFFF)
+
+    def geom(self, c):
+        v = struct.unpack_from("<6Q", self.m, 8 * (self.G0 + self.GW * c))
+        return dict(zip(("size", "ways", "line", "sets", "line_shift", "off"), v))
+
+    def stats(self):
+        out = {}
+        for c, n in enumerate(self.NAMES):
+            out[n] = dict(zip(("acc", "hit", "miss", "wb"),
+                              struct.unpack_from("<4Q", self.m, 8 * (self.ST0 + self.STW * c))))
+        for k, i in (("insns", self.INSNS), ("unc_i", self.UNC_I), ("unc_d", self.UNC_D),
+                     ("mem_wb", self.MEM_WB), ("maint_done", self.MAINT_DONE),
+                     ("maint_skipped", self.MAINT_SKIP), ("sctlr_stale", self.SCTLR_STALE),
+                     ("last_pc", self.LAST_PC), ("mode", self.MODE)):
+            out[k] = self.get(i)
+        return out
+
+    def events(self):
+        n = min(self.get(self.NEV), self.MAXEV)
+        return [dict(zip(self.EV_FIELDS, struct.unpack_from(
+            "<12Q", self.m, 8 * (self.EV0 + self.EVW * i)))) for i in range(n)]
+
+    def ways_of(self, c, addr):
+        """(set, [(way, line_addr, valid, dirty, lru)]) for the set addr maps to."""
+        g = self.geom(c)
+        st = (addr >> g["line_shift"]) & (g["sets"] - 1)
+        base = g["off"] + st * g["ways"] * 32
+        return st, [(w,) + struct.unpack_from("<4Q", self.m, base + 32 * w)
+                    for w in range(g["ways"])]
+
+    def lookup(self, c, addr):
+        """(set, way or None, dirty, victim) where victim = (way, line_addr, dirty)
+        is the line a miss would replace (None if a way is free)."""
+        g = self.geom(c)
+        line = addr & ~(g["line"] - 1)
+        st, ways = self.ways_of(c, addr)
+        for w, a, valid, dirty, _ in ways:
+            if valid and a == line:
+                return st, w, bool(dirty), None
+        free = [w for w, a, valid, dirty, lru in ways if not valid]
+        if free:
+            return st, None, False, None
+        w, a, _, dirty, _ = min(ways, key=lambda t: t[4])
+        return st, None, False, (w, a, bool(dirty))
+
+    def clear(self, contents=True):
+        """Zero the counts (and, with contents, every cache line: the power-on state)."""
+        end = 8 * (self.EV0 + self.EVW * self.MAXEV)
+        self.m[8 * self.ST0:end] = bytes(end - 8 * self.ST0)
+        if contents:
+            start = self.geom(0)["off"]
+            self.m[start:] = bytes(len(self.m) - start)
+
+    def d_cacheable(self, sctlr):
+        return self.get(self.MODE) == 1 or ((sctlr & 1) and (sctlr & 4))
+
+    def i_cacheable(self, sctlr):
+        return self.get(self.MODE) == 1 or bool(sctlr & (1 << 12))
+
+    @classmethod
+    def decode_mcr(cls, code, thumb):
+        """(op, Rt) if code is MCR p15, 0, Rt, ... for a cache op or an SCTLR write."""
+        if len(code) != 4:
+            return None
+        if thumb:
+            h1 = code[0] | code[1] << 8
+            h2 = code[2] | code[3] << 8
+            if (h1 & 0xFF10) != 0xEE00 or (h2 & 0x0F10) != 0x0F10:
+                return None
+            opc1, crn, rt, crm, opc2 = (h1 >> 5) & 7, h1 & 15, h2 >> 12, h2 & 15, (h2 >> 5) & 7
+        else:
+            w = int.from_bytes(code, "little")
+            if (w & 0x0F100F10) != 0x0E000F10 or (w >> 28) == 0xF:
+                return None
+            opc1, crn, rt, crm, opc2 = (w >> 21) & 7, (w >> 16) & 15, (w >> 12) & 15, w & 15, (w >> 5) & 7
+        op = cls.CP15_OPS.get((crn, crm, opc2)) if opc1 == 0 else None
+        return (op, rt) if op else None
+
+
+def _kb(n):
+    return "%d MB" % (n >> 20) if n >= 1 << 20 and not n & 0xFFFFF else "%d KB" % (n >> 10)
+
+
+def parse_size(text):
+    """'2M', '512K', '1048576' -> bytes."""
+    t = text.strip().upper().rstrip("B")
+    mult = {"K": 1 << 10, "M": 1 << 20}.get(t[-1:], 1)
+    return int(t[:-1] if mult > 1 else t) * mult
+
+
+def qemu_plugin_support(qemu):
+    """(True/False/None, description). Asks QEMU to load a plugin that doesn't
+    exist: a plugin-enabled QEMU says it can't open the file, one built without
+    plugin support rejects the -plugin option itself."""
+    path = shutil.which(qemu) or qemu
+    try:
+        ver = subprocess.run([qemu, "--version"], capture_output=True, text=True,
+                             timeout=10).stdout.splitlines()[0].strip()
+    except (OSError, IndexError, subprocess.TimeoutExpired):
+        ver = "unknown version"
+    desc = "%s (%s)" % (path, ver)
+    try:
+        r = subprocess.run([qemu, "-M", "none", "-display", "none", "-plugin", "/nonexistent/x.so"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, desc
+    err = r.stderr + r.stdout
+    if "invalid option" in err:
+        return False, desc
+    return True, desc
+
+
+def build_cache_plugin(qemu):
+    """Compile tools/armcache.c against the qemu-plugin.h that came with this QEMU.
+    Returns (path to the .so, None) or (None, reason)."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    src = next((f for f in (os.path.join(here, "armcache.c"),
+                            os.path.expanduser("~/.local/share/armview/armcache.c"))
+                if os.path.exists(f)), None)
+    if not src:
+        return None, ("armcache.c not found. Put it next to armview.py or in "
+                      "~/.local/share/armview/")
+    incs = []
+    qbin = shutil.which(qemu)
+    if qbin:
+        pre = os.path.dirname(os.path.dirname(os.path.realpath(qbin)))
+        incs += [os.path.join(pre, "include"), os.path.join(pre, "include", "qemu")]
+    incs += ["/usr/include", "/usr/include/qemu", "/usr/local/include", "/usr/local/include/qemu",
+             # a copy ships with armview (QEMU 8.2, plugin API 1), for QEMUs that come without one
+             here, os.path.expanduser("~/.local/share/armview")]
+    inc = next((d for d in incs if os.path.exists(os.path.join(d, "qemu-plugin.h"))), None)
+    if not inc:
+        return None, ("qemu-plugin.h not found. It ships with armview in tools/: put it next to "
+                      "armview.py or in ~/.local/share/armview/")
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if not cc:
+        return None, "no C compiler for the plugin. Install one: sudo apt install gcc"
+    with open(src, "rb") as f1, open(os.path.join(inc, "qemu-plugin.h"), "rb") as f2:
+        key = hashlib.sha1(f1.read() + f2.read()).hexdigest()[:12]
+    outdir = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "armview")
+    os.makedirs(outdir, exist_ok=True)
+    so = os.path.join(outdir, "armcache-%s.so" % key)
+    if os.path.exists(so):
+        return so, None
+    r = subprocess.run([cc, "-O2", "-shared", "-fPIC", "-I", inc, "-o", so + ".tmp", src],
+                       capture_output=True, text=True)
+    if r.returncode:
+        return None, "compiling armcache.c failed:\n" + (r.stderr or r.stdout)[-1500:]
+    os.replace(so + ".tmp", so)
+    return so, None
+
+
 SPSR_MODES = {0x11, 0x12, 0x13, 0x17, 0x1B}            # modes that have an SPSR
 BANKED_ORDER = [0x13, 0x12, 0x17, 0x1B, 0x1F, 0x11]   # SVC IRQ ABT UND SYS FIQ
 SAFE_MODES = {0x10, 0x11, 0x12, 0x13, 0x17, 0x1B, 0x1F}
@@ -259,6 +474,9 @@ class Session:
         self.running = False
         self.reg_names = []
         self.tmpdir = tempfile.mkdtemp(prefix="armview-")
+        self.cache = None              # CacheModel while the cache plugin runs
+        self.cache_so = None           # the compiled plugin
+        self.cache_path = os.path.join(self.tmpdir, "cache.shm")
         self.bin_path = None
 
     # ---------------------------------------------------------------- setup
@@ -288,6 +506,13 @@ class Session:
         cmd = [a.qemu, "-M", a.machine, "-cpu", a.cpu, "-m", a.mem,
                "-display", "none", "-monitor", "none", "-serial", "stdio",
                "-bios", self.bin_path, "-S", "-gdb", "tcp:127.0.0.1:%d" % self.port]
+        if self.cache_so:
+            try:
+                os.unlink(self.cache_path)
+            except OSError:
+                pass
+            cmd += ["-plugin", "%s,out=%s,l2=%d:%d:64" % (
+                self.cache_so, self.cache_path, parse_size(a.l2), a.l2_ways)]
         for extra in a.qemu_arg or []:
             cmd += extra.split()
         self.qemu = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -348,7 +573,22 @@ class Session:
 
     def start(self):
         self.make_bin()
+        if getattr(self.args, "cache", False):
+            ok, desc = qemu_plugin_support(self.args.qemu)
+            if ok is False:
+                self.log("This QEMU was built without plugin support, so --cache can't work with "
+                         "it: %s" % desc, "error")
+                self.log("Fix: get the xPack QEMU (github.com/xpack-dev-tools/qemu-arm-xpack, "
+                         "tested with 8.2.6) and start armview with "
+                         "--qemu ~/path/to/xpack-qemu-arm-8.2.6-1/bin/qemu-system-arm", "error")
+                self.log("Continuing without the cache model.", "error")
+            else:
+                self.cache_so, err = build_cache_plugin(self.args.qemu)
+                if err:
+                    self.log(err, "error")
+                    self.log("Continuing without the cache model.", "error")
         self.start_qemu()
+        self.open_cache()
         self.start_gdb()
         self.connect()
         self.reg_names = self.mi("-data-list-register-names")[1].get("register-names", [])
@@ -367,10 +607,35 @@ class Session:
         self.stop_qemu()
         self.make_bin()
         self.start_qemu()
+        self.open_cache()
         if self.args.elf:
             self.mi("-file-exec-and-symbols " + mi_quote(self.args.elf))
         self.connect()
         self.log("Reloaded %s, CPU paused at reset." % (self.args.elf or self.bin_path), "ok")
+
+    def open_cache(self):
+        """Map the cache plugin's file. If QEMU rejected the plugin, restart without it."""
+        if self.cache:
+            self.cache.close()
+            self.cache = None
+        if not self.cache_so:
+            return
+        m = CacheModel(self.cache_path)
+        if m.open(timeout=8, alive=lambda: self.qemu.poll() is None):
+            self.cache = m
+            g = [m.geom(c) for c in range(3)]
+            self.log("Cache model on: L1I %s, L1D %s, L2 %s (%d-way). Caches follow SCTLR; "
+                     ":cache on keeps them on." % (_kb(g[0]["size"]), _kb(g[1]["size"]),
+                                                   _kb(g[2]["size"]), g[2]["ways"]), "ok")
+            return
+        time.sleep(0.2)
+        self.pump(0)
+        self.log("QEMU didn't load the cache plugin (see its message above). A QEMU newer than "
+                 "8.x may need its own qemu-plugin.h: put it next to armview.py. Or use the xPack "
+                 "QEMU 8.2.6 with --qemu PATH. Continuing without the cache model.", "error")
+        self.cache_so = None
+        self.stop_qemu()
+        self.start_qemu()
 
     def stop_qemu(self):
         if self.qemu and self.qemu.poll() is None:
@@ -394,6 +659,8 @@ class Session:
         if self.gdb and self.gdb.poll() is None:
             self.gdb.kill()
         self.stop_qemu()
+        if self.cache:
+            self.cache.close()
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     # ---------------------------------------------------------- MI plumbing
@@ -529,6 +796,7 @@ class Session:
             out[0x1F] = {k: to_int(x) for k, x in v.items()}
             return out
         out = {}
+        probe = self.spsr and not self.after_wfi((self.read_regs(["pc"]).get("pc")), cpsr)
         try:
             for m in BANKED_ORDER:
                 self.set_cpsr((cpsr & ~0x1F) | m)
@@ -536,8 +804,9 @@ class Session:
                 v = self.read_regs(names)
                 out[m] = {k: to_int(x) for k, x in v.items()}
                 if self.spsr and m in SPSR_MODES:
-                    v = self.read_spsr((cpsr & ~0x1F) | m)
-                    if v is None:       # couldn't probe (e.g. inside an IT block): keep the last value
+                    v = self.read_spsr((cpsr & ~0x1F) | m) if probe else None
+                    if v is None and probe:   # inside an IT block: keep the last value
+                                              # (asleep after WFI: unknown, shown as ?)
                         v = self.last_banked.get(m, {}).get("spsr")
                     out[m]["spsr"] = v
         finally:
@@ -563,6 +832,26 @@ class Session:
                 return m.group(1)
         raise GdbError("no reply to packet " + pkt)
 
+    def after_wfi(self, pc, cpsr):
+        """True if the instruction before pc is WFI or WFE. QEMU leaves pc just
+        after it while the CPU sleeps, and a sleeping CPU can't single-step
+        until an interrupt arrives, so the SPSR probe must not run then."""
+        pc = to_int(pc) if isinstance(pc, str) else pc
+        if pc is None:
+            return False
+        try:
+            if cpsr & 0x20:
+                b = self.read_bytes(pc - 4, 4) or b""
+                if len(b) == 4:
+                    h16 = b[2] | b[3] << 8
+                    w32 = (b[0] | b[1] << 8) << 16 | h16
+                    return h16 in (0xBF20, 0xBF30) or w32 in (0xF3AF8002, 0xF3AF8003)
+                return False
+            b = self.read_bytes(pc - 4, 4) or b""
+            return len(b) == 4 and (int.from_bytes(b, "little") & 0x0FFFFFFE) == 0x0320F002
+        except GdbError:
+            return False
+
     def read_spsr(self, cpsr):
         """SPSR of the mode in cpsr. QEMU's GDB connection has no SPSR register,
         so the CPU runs one "mrs r0, spsr": write it over the instruction at pc,
@@ -582,13 +871,24 @@ class Session:
         except (GdbError, ValueError):
             return None
         val = None
+        if self.cache:
+            self.cache.put(CacheModel.PAUSED, 1)
         try:
-            if self.raw_packet("s").startswith(("T", "S")) and \
+            try:
+                reply = self.raw_packet("s")
+            except GdbError:
+                self.spsr = False
+                self.log("The CPU didn't single-step for the SPSR probe (asleep in WFI/WFE?). "
+                         "SPSR reading is off now; :spsr on turns it back on.", "error")
+                raise
+            if reply.startswith(("T", "S")) and \
                     le(self.raw_packet("pf")) == pc + 4:
                 val = le(self.raw_packet("p0"))
         except (GdbError, ValueError):
             pass
         finally:
+            if self.cache:
+                self.cache.put(CacheModel.PAUSED, 0)
             for pkt in ("M%x,4:%s" % (pc, orig), "Pf=" + hx32(pc), "P0=" + hx32(r0)):
                 try:
                     self.raw_packet(pkt)
@@ -2600,6 +2900,10 @@ armview commands:
   :raw hex|bin|off  instruction encoding column in the disassembly
   :explain on|off   the explanation lines under the next instruction
   :ref [MNEMONIC]   print the cheat-sheet entry (default: the next instruction)
+  :cache ADDR       (with --cache) where ADDR sits in L1I, L1D and L2
+  :cache follow|on  caches follow SCTLR (default) / always on
+  :cache reset      empty the caches and zero the counts (also done by F9)
+  :cache zero       zero the counts only
 Yellow = changed since the previous stop. Highlighted row = next instruction (PC); --pc-color changes its colour."""
 
 
@@ -2747,7 +3051,178 @@ class UI:
                                 kind, FAULTS.get(fs, "status 0x%X" % fs), r.get(far) or 0)
                             break
         self.prev, self.state = prev, st
+        self.read_cache(st, prev)
         st["explain"] = self.make_explanation(st) if self.explain_on else None
+
+    # ------------------------------------------------------- cache model
+    @staticmethod
+    def eff_sctlr(r):
+        """The control register that decides caching in the current mode: SCTLR,
+        or HSCTLR in Hyp mode. QEMU's GDB doesn't show HSCTLR; then assume its
+        reset state (MMU and caches off)."""
+        if ((r.get("cpsr") or 0) & 0x1F) == 0x1A:
+            return r.get("HSCTLR") or 0
+        return r.get("SCTLR") or 0
+
+    def cache_prepare(self):
+        """Before the CPU runs: tell the plugin SCTLR (it can't read registers) and
+        the register value the next instruction uses, if that is a cache
+        maintenance MCR or an SCTLR write."""
+        c, st = self.s.cache, self.state
+        if not c or not st:
+            return
+        r = st["regs"]
+        c.put(c.SCTLR, self.eff_sctlr(r))
+        c.put(c.SCTLR_STALE, 0)
+        c.put(c.PEND_VALID, 0)
+        pc = r.get("pc") or 0
+        d = next((d for d in st.get("disasm") or [] if d[0] == pc), None)
+        code = d[4] if d and len(d) > 4 else b""
+        mcr = CacheModel.decode_mcr(code, bool((r.get("cpsr") or 0) & 0x20))
+        if not mcr or mcr[1] == 15:
+            return
+        op, rt = mcr
+        val = r.get(CORE[rt]) or 0
+        if op in CacheModel.MVA_D_OPS and self.eff_sctlr(r) & 1:
+            val = self.va2pa(val)
+            if val is None:
+                return
+        c.put(c.PEND_PC, pc)
+        c.put(c.PEND_VAL, val)
+        c.put(c.PEND_VALID, 1)
+
+    def va2pa(self, va):
+        """Physical address for va through the MMU, or None if unmapped."""
+        try:
+            self.s.flush_partial()
+            saved, self.s.console = self.s.console, []
+            try:
+                self.s.mi("-interpreter-exec console " + mi_quote("monitor gva2gpa 0x%x" % va))
+                self.s.flush_partial()
+                out = " ".join(t for t, _ in self.s.console)
+            finally:
+                self.s.console = saved
+            m = re.search(r"gpa:\s*(0x[0-9a-fA-F]+)", out)
+            return int(m.group(1), 16) if m else None
+        except GdbError:
+            return None
+
+    def read_cache(self, st, prev):
+        c = self.s.cache
+        st["cache"] = None
+        if not c:
+            return
+        try:
+            stats = c.stats()
+            st["cache"] = {"stats": stats, "events": c.events(),
+                           "geom": [c.geom(i) for i in range(3)]}
+        except Exception as ex:
+            self.s.log("cache model: %s" % ex, "error")
+            return
+        old = (prev or {}).get("cache") if prev else None
+        ch = set()
+        if old:
+            for n in CacheModel.NAMES:
+                for k, v in stats[n].items():
+                    if old["stats"][n][k] != v:
+                        ch.add((n, k))
+            for k in ("unc_i", "unc_d", "mem_wb"):
+                if old["stats"][k] != stats[k]:
+                    ch.add(k)
+        st["cache"]["changed"] = ch
+
+    def cache_predict(self, e, reads, regs):
+        """Lines saying how the next instruction's data accesses will go."""
+        c = self.s.cache
+        if any(k == "skip" for _, k in e.lines):
+            return []
+        b = e.base or ""
+        accesses = []
+        if b.startswith(("ld", "pop", "vld", "vpop", "rfe")):
+            accesses += [(a, "load") for (a, n) in reads]
+        accesses += [(a, "store") for a in sorted(e.mem)]
+        if not accesses:
+            return []
+        sctlr = self.eff_sctlr(regs)
+        if not c.d_cacheable(sctlr):
+            why = "MMU off" if not sctlr & 1 else "SCTLR.C = 0"
+            return ["cache: %s %s: uncached (%s), straight to memory" % (
+                accesses[0][1], hx(accesses[0][0]), why)]
+        line = c.geom(1)["line"]
+        out, seen = [], set()
+        for va, kind in accesses:
+            pa = self.va2pa(va) if sctlr & 1 else va
+            if pa is None:
+                continue
+            ln = pa & ~(line - 1)
+            if ln in seen:
+                continue
+            seen.add(ln)
+            s1, w1, dirty, victim = c.lookup(1, pa)
+            where = hx(va) + ("" if pa == va else " (PA %s)" % hx(pa))
+            if w1 is not None:
+                out.append("cache: %s %s will hit L1D (set %d, way %d%s)" % (
+                    kind, where, s1, w1, ", dirty" if dirty else ""))
+                continue
+            s2, w2, _, _ = c.lookup(2, pa)
+            t = "cache: %s %s will miss L1D (set %d); %s" % (
+                kind, where, s1, "L2 hit" if w2 is not None else "L2 miss: from memory")
+            if victim:
+                t += "; evicts %s%s" % (hx(victim[1]), " (dirty: written to L2)" if victim[2] else "")
+            out.append(t)
+            if len(out) >= 2:
+                break
+        return out
+
+    def cache_cmd(self, arg):
+        c = self.s.cache
+        if not c:
+            self.s.log("The cache model is off. Start armview with --cache.", "error")
+            return
+        if arg in ("follow", "on"):
+            c.put(c.MODE, 1 if arg == "on" else 0)
+            self.s.log("caches %s" % ("always on (SCTLR ignored)" if arg == "on" else
+                                      "follow SCTLR: data needs M=1 and C=1, instructions I=1"), "info")
+        elif arg == "reset":
+            c.clear(contents=True)
+            self.s.log("caches emptied, counts zeroed", "info")
+        elif arg == "zero":
+            c.clear(contents=False)
+            self.s.log("cache counts zeroed", "info")
+        elif arg:
+            try:
+                va = self.s.eval_int(arg) & 0xFFFFFFFF
+            except GdbError as ex:
+                self.s.log(str(ex), "error")
+                return
+            sctlr = self.eff_sctlr((self.state or {}).get("regs", {}))
+            pa = self.va2pa(va) if sctlr & 1 else va
+            if pa is None:
+                self.s.log("%s isn't mapped by the MMU" % hx(va), "error")
+                return
+            self.s.log("cache lookup for %s%s:" % (hx(va), "" if pa == va else " (PA %s)" % hx(pa)), "info")
+            for i, n in enumerate(CacheModel.NAMES):
+                a = va if i == 0 else pa          # the I-cache model is indexed by address as fetched
+                st_, ways = c.ways_of(i, a)
+                g = c.geom(i)
+                ln = a & ~(g["line"] - 1)
+                hit = next((w for w in ways if w[2] and w[1] == ln), None)
+                if hit:
+                    self.s.log("  %-3s set %d way %d: line %s%s" % (
+                        n, st_, hit[0], hx(ln), "  DIRTY (newer than memory)" if hit[3] else ""), "info")
+                else:
+                    self.s.log("  %-3s not cached (set %d)" % (n, st_), "info")
+                if i < 2:
+                    occ = ", ".join("w%d %s%s" % (w, hx(a2), "*" if d else "") if v else "w%d empty" % w
+                                    for w, a2, v, d, _ in ways)
+                    self.s.log("      set %d holds: %s" % (st_, occ), "info")
+        else:
+            s_ = c.stats()
+            self.s.log("cache model: mode %s, %d instructions seen, %d maintenance ops "
+                       "applied, %d not modelled (ran past them without stepping)" % (
+                           "always on" if s_["mode"] else "follow SCTLR", s_["insns"],
+                           s_["maint_done"], s_["maint_skipped"]), "info")
+            self.s.log("  :cache ADDR | :cache follow | :cache on | :cache reset | :cache zero", "info")
 
     def make_explanation(self, st):
         """Explain the instruction at PC using the live registers and memory."""
@@ -2771,6 +3246,8 @@ class UI:
             size = len(code) or (2 if thumb else 4)
             cp15 = self.ref.cp15 if self.ref and self.ref.ok else {}
             e = Explainer(regs, mem, thumb, pc, size, cp15, code).explain(d[3])
+            if self.s.cache:
+                e.lines += [(t, "cache") for t in self.cache_predict(e, cache, regs)]
             ent = self.ref.lookup(e.base, e.neon) if self.ref and self.ref.ok else None
             return {"e": e, "ref": ent, "text": d[3]}
         except Exception as ex:          # the explanation must never break the viewer
@@ -2788,6 +3265,7 @@ class UI:
         out = [(t, self.A(C_ERR, curses.A_BOLD)) for t in kinds["skip"]]
         out += [(t, curses.A_BOLD) for t in kinds["math"]]
         out += [(t, self.A(C_OK)) for t in kinds["effect"]]
+        out += [(t, self.A(C_TITLE)) for t in kinds.get("cache", [])]
         if ent:
             out.append(("%s: %s" % (ent["title"], ent["what"]), self.A(C_SYM)))
         out += [(t, self.A(C_ON)) for t in kinds["note"]]
@@ -2906,6 +3384,9 @@ class UI:
         if self.s.running:
             self.s.log("CPU is running. Press F6 or Ctrl-C first.", "error")
             return
+        if re.match(r"^\s*mon(itor)?\s+system_reset", text) and self.s.cache:
+            self.s.cache.clear(contents=True)
+        self.cache_prepare()
         try:
             cls = self.s.console_cmd(text)
         except GdbError as e:
@@ -2946,6 +3427,8 @@ class UI:
         if parts[0] == "mem":
             self.mem_expr = parts[1] if len(parts) > 1 and parts[1] not in ("sp", "$sp") else None
             self.refresh_state()
+        elif parts[0] == "cache":
+            self.cache_cmd(parts[1].strip() if len(parts) > 1 else "")
         elif parts[0] == "spsr":
             self.s.spsr = not (len(parts) > 1 and parts[1] == "off")
             self.s.log("SPSR reading %s" % ("on" if self.s.spsr else "off"), "info")
@@ -2980,6 +3463,8 @@ class UI:
         if self.s.running:
             self.s.interrupt(wait=True)
         self.s.last_banked = {}
+        if self.s.cache:
+            self.s.cache.clear(contents=True)     # an A15 invalidates its caches at reset
         try:
             self.s.console_cmd("monitor system_reset")
             self.s.console_cmd("maintenance flush register-cache")
@@ -3150,9 +3635,134 @@ class UI:
         sw = 33
         self.draw_disasm(th, 0, mid, W - sw)
         self.draw_mem(th, W - sw, mid, sw)
+        if self.s.cache:
+            kw = min(60, W // 2)
+            lw = (W - kw) // 2
+            self.draw_console(th + mid, 0, bot, lw)
+            self.draw_cache(th + mid, lw, bot, kw)
+            self.draw_uart(th + mid, lw + kw, bot, W - lw - kw)
+            return
         lw = W // 2
         self.draw_console(th + mid, 0, bot, lw)
         self.draw_uart(th + mid, lw, bot, W - lw)
+
+    def draw_cache(self, y, x, h, w):
+        cs = self.state.get("cache") if self.state else None
+        sctlr = self.eff_sctlr((self.state or {}).get("regs", {}))
+        c = self.s.cache
+        title = "Cache model"
+        if cs:
+            if cs["stats"]["mode"]:
+                title += " (always on)"
+            else:
+                hyp = ((self.state["regs"].get("cpsr") or 0) & 0x1F) == 0x1A
+                title += " (%s: D %s, I %s)" % ("HSCTLR" if hyp else "SCTLR",
+                                                "on" if c.d_cacheable(sctlr) else "off",
+                                                  "on" if c.i_cacheable(sctlr) else "off")
+        self.box(y, x, h, w, title)
+        if not cs:
+            return
+        stt, ch = cs["stats"], cs["changed"]
+        yy, lim = y + 1, y + h - 1
+        hl = lambda key: self.A(C_CHANGED, curses.A_BOLD) if key in ch else 0
+        self.put(yy, x + 2, "       accesses       hits    misses   hit%    wb", self.A(C_TITLE), w - 3)
+        yy += 1
+        for i, n in enumerate(CacheModel.NAMES):
+            if yy >= lim:
+                return
+            d = stt[n]
+            xx = self.put(yy, x + 2, "%-4s" % n, curses.A_BOLD)
+            xx = self.put(yy, xx, "%11d" % d["acc"], hl((n, "acc")))
+            xx = self.put(yy, xx, "%11d" % d["hit"], hl((n, "hit")))
+            xx = self.put(yy, xx, "%10d" % d["miss"], hl((n, "miss")))
+            xx = self.put(yy, xx, "  %5s" % ("%.1f" % (100.0 * d["hit"] / d["acc"]) if d["acc"] else "-"))
+            self.put(yy, xx, "%6s" % ("-" if n == "L1I" else d["wb"]), hl((n, "wb")))
+            yy += 1
+        if yy < lim:
+            xx = self.put(yy, x + 2, "uncached: fetch ")
+            xx = self.put(yy, xx, "%d" % stt["unc_i"], hl("unc_i"))
+            xx = self.put(yy, xx, "  data ")
+            xx = self.put(yy, xx, "%d" % stt["unc_d"], hl("unc_d"))
+            xx = self.put(yy, xx, "   to memory ")
+            self.put(yy, xx, "%d" % stt["mem_wb"], hl("mem_wb"))
+            yy += 1
+        if stt["maint_skipped"] and yy < lim:
+            self.put(yy, x + 2, "%d maintenance op(s) ran during a continue: not modelled"
+                     % stt["maint_skipped"], self.A(C_ERR), w - 3)
+            yy += 1
+        if stt["sctlr_stale"] and yy < lim:
+            self.put(yy, x + 2, "SCTLR was written while running: counts since", self.A(C_ERR), w - 3)
+            self.put(yy + 1, x + 2, "then used the old value. Step over SCTLR writes.", self.A(C_ERR), w - 3)
+            yy += 2
+        if yy >= lim or not stt["insns"]:
+            return
+        yy += 0
+        self.put(yy, x + 2, "last instruction 0x%08X:" % stt["last_pc"], self.A(C_TITLE), w - 3)
+        yy += 1
+        for t, a in self.cache_event_lines(cs["events"]):
+            for i, part in enumerate(textwrap.wrap(t, w - 3, subsequent_indent="       ",
+                                                   break_long_words=False) or [""]):
+                if yy >= lim:
+                    return
+                self.put(yy, x + 2, part, a, w - 3)
+                yy += 1
+
+    def cache_event_lines(self, events):
+        R_ = CacheModel.RESULTS
+        out = []
+        for e in events:
+            k = CacheModel.KINDS.get(e["kind"], "?")
+            l1, l2 = e["l1"], e["l2"]
+            if k == "fetch":
+                if l1 == 3:
+                    out.append(("fetch  uncached (SCTLR.I = 0)", 0))
+                else:
+                    out.append(("fetch  L1I %s (set %d)%s" % (
+                        R_.get(l1, "?"), e["set1"], "" if l1 == 1 else
+                        ", L2 %s" % R_.get(l2, "?")), self.A(C_OK) if l1 == 1 else self.A(C_ON)))
+            elif k in ("load", "store"):
+                if l1 == 3:
+                    out.append(("%-6s %s uncached" % (k, hx(e["addr"])), 0))
+                    continue
+                t = "%-6s %s L1D %s" % (k, hx(e["addr"]), R_.get(l1, "?"))
+                if l1 == 2:
+                    t += ", L2 %s" % R_.get(l2, "?")
+                t += " (set %d way %d)" % (e["set1"], e["way1"])
+                out.append((t, self.A(C_OK) if l1 == 1 else self.A(C_ON)))
+                if e["evict1"] != CacheModel.NONE:
+                    out.append(("       evicted %s%s" % (hx(e["evict1"]), " (dirty: written to L2)"
+                                                         if e["flags"] & 1 else " (clean)"), 0))
+                if e["evict2"] != CacheModel.NONE:
+                    out.append(("       L2 evicted %s%s" % (hx(e["evict2"]), " (dirty: written to memory)"
+                                                            if e["flags"] & 2 else ""), 0))
+            elif k == "maint":
+                op = CacheModel.OPS.get(e["arg"], "op %d" % e["arg"])
+                if l1 == 10:
+                    out.append(("%s: not modelled (register value unknown:" % op, self.A(C_ERR)))
+                    out.append(("  it ran during a continue). Step over it with F7.", self.A(C_ERR)))
+                    continue
+                if e["arg"] in (5, 7, 10):          # by set/way: decode the value
+                    lvl = (e["addr"] >> 1) & 7
+                    t = "%s L%d set %d way %d" % (op, lvl + 1, e["set1"] if lvl == 0 else e["set2"],
+                                                  e["way1"] if lvl == 0 else e["way2"])
+                else:
+                    t = op + ("" if e["addr"] == CacheModel.NONE or e["arg"] in (1, 2) else " %s" % hx(e["addr"]))
+                parts = []
+                if l1:
+                    parts.append("%s %s" % ("L1I" if e["arg"] in (1, 2, 3) else "L1D", R_.get(l1, "?")))
+                if l2:
+                    parts.append("L2 %s" % R_.get(l2, "?"))
+                bad = 9 in (l1, l2)
+                out.append((t + ": " + ", ".join(parts), self.A(C_ERR, curses.A_BOLD) if bad else self.A(C_OK)))
+            elif k == "sctlr":
+                if e["addr"] == CacheModel.NONE:
+                    out.append(("SCTLR write (value unknown: step over it)", self.A(C_ERR)))
+                else:
+                    v = e["addr"]
+                    out.append(("SCTLR <- %s: MMU %s, D-cache %s, I-cache %s" % (
+                        hx(v), "on" if v & 1 else "off", "on" if v & 4 else "off",
+                        "on" if v & 0x1000 else "off"), self.A(C_OK)))
+        return out
 
     def draw_core(self, y, x, h, w):
         self.box(y, x, h, w, "Core registers")
@@ -3501,6 +4111,13 @@ def main():
                                   "(default: isa-reference.md next to armview, or $ARMVIEW_REF)")
     ap.add_argument("--no-explain", action="store_true",
                     help="start with the explanation lines hidden (toggle with :explain on)")
+    ap.add_argument("--cache", action="store_true",
+                    help="model the A15's L1I, L1D and L2 caches with a QEMU plugin "
+                         "(tools/armcache.c, compiled on first use)")
+    ap.add_argument("--l2", default="2M", metavar="SIZE",
+                    help="L2 size for --cache (the chip maker picks it: 512K to 4M; default 2M)")
+    ap.add_argument("--l2-ways", type=int, default=16, metavar="N",
+                    help="L2 associativity for --cache (default 16)")
     ap.add_argument("--no-spsr", action="store_true",
                     help="don't read SPSRs (that runs one mrs instruction at pc and restores it)")
     ap.add_argument("--no-banked", action="store_true",
