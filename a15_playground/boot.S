@@ -82,12 +82,53 @@ set_loop:
     @ Invalidate TLB
     mcr p15, 0, r1, c8, c7, 0
 
+mmu_set:
     @ Branch prediction Enable
     mov r1, #0
     mrc p15, 0, r1, c1, c0, 0
     orr r1, r1, #(0x1 << 11)
     mcr p15, 0, r1, c1, c0, 0
     
+    @ Enable D side prefetch
+    mrc p15, 0, r1, c1, c0, 1
+    orr r1, r1, #(0x1 << 2)
+    mcr p15, 0, r1, c1, c0, 1
+    dsb
+    isb
+
+    @setting up MMU page table
+    mov r0, #0xDE2 @ r0 = non-address part of the descriptor
+    ldr r1, =_ttb_address
+    mov r3, #4095
+write_pte:
+    orr r2, r0, r3, lsl #20
+    str r2, [r1, r3, lsl #2]
+    subs r3, r3, #1
+    bne write_pte
+
+    @ first PTE = cacheable, normal, write-back, write allocate
+    bic r0, r0, #0b1100
+    orr r0, r0, #0b0100
+    bic r0, r0, #0b111000000000000
+    orr r0, r0, #0b101000000000000
+    orr r0, r0, #0b10000000000000000
+    str r0, [r1]
+
+    @Initialize MMU
+    mov r1, #0x0
+    mcr p15, 0, r1, c2, c0, 2 @ write translation table base control register
+    ldr r1, =_ttb_address
+    mcr p15, 0, r1, c2, c0, 0 @ write translation table base register 0
+
+    ldr r1, =#0x55555555
+    mcr p15, 0, r1, c3, c0, 0
+
+    @enable MMU
+    mrc p15, 0, r1, c1, c0, 0
+    orr r1, r1, #0x1
+    mcr p15, 0, r1, c1, c0, 0
+
+
     @ data section from flash to RAM
     bl copy_data_to_ram
 

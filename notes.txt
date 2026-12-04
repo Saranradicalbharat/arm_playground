@@ -3,3 +3,30 @@ to compile: arm-none-eabi-gcc -mcpu=cortex-a15 -marm -g -nostdlib -nostartfiles 
 arm-none-eabi-readelf -a boot.elf > boot_readelf.txt
 
 arm-none-eabi-objdump -D boot.elf > boot_dis.txt
+
+
+MMU:
+
+L1 page table:
+
+for 32bit address space which can address 4GB
+
+each section in L1 table can address 1MB = 4GB/4096. 
+
+each entry is 32bit, so, L1 table size = 4096 * 4Byte = 16KB. The base address of L1 page table should be 16KB aligned in RAM
+
+translation table base address (ttb_address)
+VA = PA -> 
+entry 4095 address: 0x00003FFC = FFF00DE2 (bit[31:20] = section base address, bit[19:0] =  non-address part of PTE)
+.
+.
+.
+.
+entry 1    address: 0x00000004
+entry 0    address: 0x00000000 = 00000DE2
+
+
+Page table descriptor:
+
+non-address part = 00000000000000000000110111100010 (0xDE2)
+

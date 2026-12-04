@@ -32,6 +32,13 @@ SECTIONS
     } > FLASH
 
     /* .data: VMA (run address) in RAM, LMA (load address) in FLASH */
+
+    .L1_ttb : {
+        . = ALIGN(16384);
+        _ttb_address = .;
+        . = . + 16384;
+    } > RAM
+
     .data : {
         _data_start = .;
         *(.data*)

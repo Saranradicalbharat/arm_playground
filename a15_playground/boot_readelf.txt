@@ -10,36 +10,37 @@ ELF Header:
   Version:                           0x1
   Entry point address:               0x0
   Start of program headers:          52 (bytes into file)
-  Start of section headers:          10644 (bytes into file)
+  Start of section headers:          10776 (bytes into file)
   Flags:                             0x5000200, Version5 EABI, soft-float ABI
   Size of this header:               52 (bytes)
   Size of program headers:           32 (bytes)
-  Number of program headers:         3
+  Number of program headers:         4
   Size of section headers:           40 (bytes)
-  Number of section headers:         19
-  Section header string table index: 18
+  Number of section headers:         20
+  Section header string table index: 19
 
 Section Headers:
   [Nr] Name              Type            Addr     Off    Size   ES Flg Lk Inf Al
   [ 0]                   NULL            00000000 000000 000000 00      0   0  0
-  [ 1] .vectors          PROGBITS        00000000 001000 000158 00  AX  0   0  4
-  [ 2] .text             PROGBITS        00000158 001158 0000d4 00  AX  0   0  4
-  [ 3] .rodata           PROGBITS        0000022c 002000 000000 00  WA  0   0  1
-  [ 4] .data             PROGBITS        40000000 002000 000000 00  WA  0   0  1
-  [ 5] .bss              NOBITS          40000000 002000 00000c 00  WA  0   0  4
-  [ 6] .stacks           NOBITS          4000000c 00200c 006004 00  WA  0   0  1
-  [ 7] .ARM.attributes   ARM_ATTRIBUTES  00000000 002000 000031 00      0   0  1
-  [ 8] .comment          PROGBITS        00000000 002031 000046 01  MS  0   0  1
-  [ 9] .debug_line       PROGBITS        00000000 002077 0000fa 00      0   0  1
-  [10] .debug_line_str   PROGBITS        00000000 002171 00004a 01  MS  0   0  1
-  [11] .debug_info       PROGBITS        00000000 0021bb 00010c 00      0   0  1
-  [12] .debug_abbrev     PROGBITS        00000000 0022c7 0000e8 00      0   0  1
-  [13] .debug_aranges    PROGBITS        00000000 0023b0 000040 00      0   0  8
-  [14] .debug_str        PROGBITS        00000000 0023f0 0000c2 01  MS  0   0  1
-  [15] .debug_frame      PROGBITS        00000000 0024b4 000078 00      0   0  4
-  [16] .symtab           SYMTAB          00000000 00252c 0002d0 10     17  30  4
-  [17] .strtab           STRTAB          00000000 0027fc 0000da 00      0   0  1
-  [18] .shstrtab         STRTAB          00000000 0028d6 0000bb 00      0   0  1
+  [ 1] .vectors          PROGBITS        00000000 001000 0001cc 00  AX  0   0  4
+  [ 2] .text             PROGBITS        000001cc 0011cc 0000d4 00  AX  0   0  4
+  [ 3] .rodata           PROGBITS        000002a0 002000 000000 00  WA  0   0  1
+  [ 4] .L1_ttb           NOBITS          40000000 002000 004000 00  WA  0   0  1
+  [ 5] .data             PROGBITS        40004000 002000 000000 00  WA  0   0  1
+  [ 6] .bss              NOBITS          40004000 002000 00000c 00  WA  0   0  4
+  [ 7] .stacks           NOBITS          4000400c 00200c 006004 00  WA  0   0  1
+  [ 8] .ARM.attributes   ARM_ATTRIBUTES  00000000 002000 000031 00      0   0  1
+  [ 9] .comment          PROGBITS        00000000 002031 000046 01  MS  0   0  1
+  [10] .debug_line       PROGBITS        00000000 002077 00011b 00      0   0  1
+  [11] .debug_line_str   PROGBITS        00000000 002192 00004a 01  MS  0   0  1
+  [12] .debug_info       PROGBITS        00000000 0021dc 00010c 00      0   0  1
+  [13] .debug_abbrev     PROGBITS        00000000 0022e8 0000e8 00      0   0  1
+  [14] .debug_aranges    PROGBITS        00000000 0023d0 000040 00      0   0  8
+  [15] .debug_str        PROGBITS        00000000 002410 0000c2 01  MS  0   0  1
+  [16] .debug_frame      PROGBITS        00000000 0024d4 000078 00      0   0  4
+  [17] .symtab           SYMTAB          00000000 00254c 000310 10     18  33  4
+  [18] .strtab           STRTAB          00000000 00285c 0000f9 00      0   0  1
+  [19] .shstrtab         STRTAB          00000000 002955 0000c3 00      0   0  1
 Key to Flags:
   W (write), A (alloc), X (execute), M (merge), S (strings), I (info),
   L (link order), O (extra OS processing required), G (group), T (TLS),
@@ -50,15 +51,17 @@ There are no section groups in this file.
 
 Program Headers:
   Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align
-  LOAD           0x001000 0x00000000 0x00000000 0x0022c 0x0022c R E 0x1000
-  LOAD           0x002000 0x40000000 0x0000022c 0x00000 0x0000c RW  0x1000
-  LOAD           0x00000c 0x4000000c 0x0000022c 0x00000 0x06004 RW  0x1000
+  LOAD           0x001000 0x00000000 0x00000000 0x002a0 0x002a0 R E 0x1000
+  LOAD           0x002000 0x40004000 0x000002a0 0x00000 0x0000c RW  0x1000
+  LOAD           0x00000c 0x4000400c 0x000002a0 0x00000 0x06004 RW  0x1000
+  LOAD           0x001000 0x40000000 0x40000000 0x00000 0x04000 RW  0x1000
 
  Section to Segment mapping:
   Segment Sections...
    00     .vectors .text 
    01     .data .bss 
    02     .stacks 
+   03     .L1_ttb 
 
 There is no dynamic section in this file.
 
@@ -66,53 +69,57 @@ There are no relocations in this file.
 
 There are no unwind sections in this file.
 
-Symbol table '.symtab' contains 45 entries:
+Symbol table '.symtab' contains 49 entries:
    Num:    Value  Size Type    Bind   Vis      Ndx Name
      0: 00000000     0 NOTYPE  LOCAL  DEFAULT  UND 
      1: 00000000     0 SECTION LOCAL  DEFAULT    1 .vectors
-     2: 00000158     0 SECTION LOCAL  DEFAULT    2 .text
-     3: 0000022c     0 SECTION LOCAL  DEFAULT    3 .rodata
-     4: 40000000     0 SECTION LOCAL  DEFAULT    4 .data
-     5: 40000000     0 SECTION LOCAL  DEFAULT    5 .bss
-     6: 4000000c     0 SECTION LOCAL  DEFAULT    6 .stacks
-     7: 00000000     0 SECTION LOCAL  DEFAULT    7 .ARM.attributes
-     8: 00000000     0 SECTION LOCAL  DEFAULT    8 .comment
-     9: 00000000     0 SECTION LOCAL  DEFAULT    9 .debug_line
-    10: 00000000     0 SECTION LOCAL  DEFAULT   10 .debug_line_str
-    11: 00000000     0 SECTION LOCAL  DEFAULT   11 .debug_info
-    12: 00000000     0 SECTION LOCAL  DEFAULT   12 .debug_abbrev
-    13: 00000000     0 SECTION LOCAL  DEFAULT   13 .debug_aranges
-    14: 00000000     0 SECTION LOCAL  DEFAULT   14 .debug_str
-    15: 00000000     0 SECTION LOCAL  DEFAULT   15 .debug_frame
-    16: 00000000     0 FILE    LOCAL  DEFAULT  ABS cc0bLa4t.o
-    17: 00000004     0 NOTYPE  LOCAL  DEFAULT    1 reset_handler
-    18: 00000000     0 NOTYPE  LOCAL  DEFAULT    1 $a
-    19: 000000a0     0 NOTYPE  LOCAL  DEFAULT    1 way_loop
-    20: 000000a4     0 NOTYPE  LOCAL  DEFAULT    1 set_loop
-    21: 00000108     0 NOTYPE  LOCAL  DEFAULT    1 copy_data_to_ram
-    22: 00000100     0 NOTYPE  LOCAL  DEFAULT    1 usermode
-    23: 000000fc     0 NOTYPE  LOCAL  DEFAULT    1 hang
-    24: 00000114     0 NOTYPE  LOCAL  DEFAULT    1 copy_loop
-    25: 00000130     0 NOTYPE  LOCAL  DEFAULT    1 zero_loop
-    26: 00000140     0 NOTYPE  LOCAL  DEFAULT    1 $d
-    27: 00000000     0 FILE    LOCAL  DEFAULT  ABS main.c
-    28: 40000000     0 NOTYPE  LOCAL  DEFAULT    5 $d
-    29: 00000158     0 NOTYPE  LOCAL  DEFAULT    2 $a
-    30: 40000008     4 OBJECT  GLOBAL DEFAULT    5 fptr
-    31: 00001000     0 NOTYPE  GLOBAL DEFAULT  ABS STACK_SIZE
-    32: 000001d8    48 FUNC    GLOBAL DEFAULT    2 sum
-    33: 40000000     0 NOTYPE  GLOBAL DEFAULT    5 _bss_start
-    34: 4000000c     0 NOTYPE  GLOBAL DEFAULT    5 _bss_end
-    35: 40006010     0 NOTYPE  GLOBAL DEFAULT    6 _stack_top
-    36: 00000000     0 NOTYPE  GLOBAL DEFAULT    1 _start
-    37: 40000000     0 NOTYPE  GLOBAL DEFAULT    4 _data_start
-    38: 0000022c     0 NOTYPE  GLOBAL DEFAULT  ABS _data_load
-    39: 40000000     4 OBJECT  GLOBAL DEFAULT    5 c
-    40: 40000000     0 NOTYPE  GLOBAL DEFAULT    4 _data_end
-    41: 00000158   128 FUNC    GLOBAL DEFAULT    2 main
-    42: 40000004     4 OBJECT  GLOBAL DEFAULT    5 d
-    43: 40000010     0 NOTYPE  GLOBAL DEFAULT    6 _stack_bottom
-    44: 00000208    36 FUNC    GLOBAL DEFAULT    2 fun_sq
+     2: 000001cc     0 SECTION LOCAL  DEFAULT    2 .text
+     3: 000002a0     0 SECTION LOCAL  DEFAULT    3 .rodata
+     4: 40000000     0 SECTION LOCAL  DEFAULT    4 .L1_ttb
+     5: 40004000     0 SECTION LOCAL  DEFAULT    5 .data
+     6: 40004000     0 SECTION LOCAL  DEFAULT    6 .bss
+     7: 4000400c     0 SECTION LOCAL  DEFAULT    7 .stacks
+     8: 00000000     0 SECTION LOCAL  DEFAULT    8 .ARM.attributes
+     9: 00000000     0 SECTION LOCAL  DEFAULT    9 .comment
+    10: 00000000     0 SECTION LOCAL  DEFAULT   10 .debug_line
+    11: 00000000     0 SECTION LOCAL  DEFAULT   11 .debug_line_str
+    12: 00000000     0 SECTION LOCAL  DEFAULT   12 .debug_info
+    13: 00000000     0 SECTION LOCAL  DEFAULT   13 .debug_abbrev
+    14: 00000000     0 SECTION LOCAL  DEFAULT   14 .debug_aranges
+    15: 00000000     0 SECTION LOCAL  DEFAULT   15 .debug_str
+    16: 00000000     0 SECTION LOCAL  DEFAULT   16 .debug_frame
+    17: 00000000     0 FILE    LOCAL  DEFAULT  ABS ccd1j1XO.o
+    18: 00000004     0 NOTYPE  LOCAL  DEFAULT    1 reset_handler
+    19: 00000000     0 NOTYPE  LOCAL  DEFAULT    1 $a
+    20: 000000a0     0 NOTYPE  LOCAL  DEFAULT    1 way_loop
+    21: 000000a4     0 NOTYPE  LOCAL  DEFAULT    1 set_loop
+    22: 000000cc     0 NOTYPE  LOCAL  DEFAULT    1 mmu_set
+    23: 000000fc     0 NOTYPE  LOCAL  DEFAULT    1 write_pte
+    24: 00000174     0 NOTYPE  LOCAL  DEFAULT    1 copy_data_to_ram
+    25: 0000016c     0 NOTYPE  LOCAL  DEFAULT    1 usermode
+    26: 00000168     0 NOTYPE  LOCAL  DEFAULT    1 hang
+    27: 00000180     0 NOTYPE  LOCAL  DEFAULT    1 copy_loop
+    28: 0000019c     0 NOTYPE  LOCAL  DEFAULT    1 zero_loop
+    29: 000001ac     0 NOTYPE  LOCAL  DEFAULT    1 $d
+    30: 00000000     0 FILE    LOCAL  DEFAULT  ABS main.c
+    31: 40004000     0 NOTYPE  LOCAL  DEFAULT    6 $d
+    32: 000001cc     0 NOTYPE  LOCAL  DEFAULT    2 $a
+    33: 40004008     4 OBJECT  GLOBAL DEFAULT    6 fptr
+    34: 00001000     0 NOTYPE  GLOBAL DEFAULT  ABS STACK_SIZE
+    35: 40000000     0 NOTYPE  GLOBAL DEFAULT    4 _ttb_address
+    36: 0000024c    48 FUNC    GLOBAL DEFAULT    2 sum
+    37: 40004000     0 NOTYPE  GLOBAL DEFAULT    6 _bss_start
+    38: 4000400c     0 NOTYPE  GLOBAL DEFAULT    6 _bss_end
+    39: 4000a010     0 NOTYPE  GLOBAL DEFAULT    7 _stack_top
+    40: 00000000     0 NOTYPE  GLOBAL DEFAULT    1 _start
+    41: 40004000     0 NOTYPE  GLOBAL DEFAULT    5 _data_start
+    42: 000002a0     0 NOTYPE  GLOBAL DEFAULT  ABS _data_load
+    43: 40004000     4 OBJECT  GLOBAL DEFAULT    6 c
+    44: 40004000     0 NOTYPE  GLOBAL DEFAULT    5 _data_end
+    45: 000001cc   128 FUNC    GLOBAL DEFAULT    2 main
+    46: 40004004     4 OBJECT  GLOBAL DEFAULT    6 d
+    47: 40004010     0 NOTYPE  GLOBAL DEFAULT    7 _stack_bottom
+    48: 0000027c    36 FUNC    GLOBAL DEFAULT    2 fun_sq
 
 No version information found in this file.
 Attribute Section: aeabi
