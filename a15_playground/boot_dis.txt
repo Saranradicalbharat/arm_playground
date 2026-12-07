@@ -8,7 +8,7 @@ Disassembly of section .vectors:
    0:	eaffffff 	b	4 <reset_handler>
 
 00000004 <reset_handler>:
-   4:	e59f01a0 	ldr	r0, [pc, #416]	@ 1ac <zero_loop+0x10>
+   4:	e59f01c4 	ldr	r0, [pc, #452]	@ 1d0 <zero_loop+0x10>
    8:	e1a0d000 	mov	sp, r0
    c:	e321f0d1 	msr	CPSR_c, #209	@ 0xd1
   10:	e2400a01 	sub	r0, r0, #4096	@ 0x1000
@@ -39,168 +39,181 @@ Disassembly of section .vectors:
   74:	ee400f10 	mcr	15, 2, r0, cr0, cr0, {0}
   78:	f57ff06f 	isb	sy
   7c:	ee300f10 	mrc	15, 1, r0, cr0, cr0, {0}
-  80:	e2001007 	and	r1, r0, #7
-  84:	e2814004 	add	r4, r1, #4
-  88:	e7e911d0 	ubfx	r1, r0, #3, #10
-  8c:	e7e971d0 	ubfx	r7, r0, #3, #10
-  90:	e16f5f11 	clz	r5, r1
-  94:	e7e971d0 	ubfx	r7, r0, #3, #10
-  98:	e7ee66d0 	ubfx	r6, r0, #13, #15
-  9c:	e3a01000 	mov	r1, #0
+  80:	e3a08000 	mov	r8, #0
 
-000000a0 <way_loop>:
-  a0:	e3a03000 	mov	r3, #0
+00000084 <clear_cache>:
+  84:	e2001007 	and	r1, r0, #7
+  88:	e2814004 	add	r4, r1, #4
+  8c:	e7e911d0 	ubfx	r1, r0, #3, #10
+  90:	e7e971d0 	ubfx	r7, r0, #3, #10
+  94:	e16f5f11 	clz	r5, r1
+  98:	e7e971d0 	ubfx	r7, r0, #3, #10
+  9c:	e7ee66d0 	ubfx	r6, r0, #13, #15
+  a0:	e3a01000 	mov	r1, #0
 
-000000a4 <set_loop>:
-  a4:	e1a02511 	lsl	r2, r1, r5
-  a8:	e1822413 	orr	r2, r2, r3, lsl r4
-  ac:	ee072f56 	mcr	15, 0, r2, cr7, cr6, {2}
-  b0:	e2833001 	add	r3, r3, #1
-  b4:	e1530006 	cmp	r3, r6
-  b8:	dafffff9 	ble	a4 <set_loop>
-  bc:	e2811001 	add	r1, r1, #1
-  c0:	e1510007 	cmp	r1, r7
-  c4:	dafffff5 	ble	a0 <way_loop>
-  c8:	ee081f17 	mcr	15, 0, r1, cr8, cr7, {0}
+000000a4 <way_loop>:
+  a4:	e3a03000 	mov	r3, #0
 
-000000cc <mmu_set>:
-  cc:	e3a01000 	mov	r1, #0
-  d0:	ee111f10 	mrc	15, 0, r1, cr1, cr0, {0}
-  d4:	e3811b02 	orr	r1, r1, #2048	@ 0x800
-  d8:	ee011f10 	mcr	15, 0, r1, cr1, cr0, {0}
-  dc:	ee111f30 	mrc	15, 0, r1, cr1, cr0, {1}
-  e0:	e3811004 	orr	r1, r1, #4
-  e4:	ee011f30 	mcr	15, 0, r1, cr1, cr0, {1}
-  e8:	f57ff04f 	dsb	sy
-  ec:	f57ff06f 	isb	sy
-  f0:	e3000de2 	movw	r0, #3554	@ 0xde2
-  f4:	e59f10b4 	ldr	r1, [pc, #180]	@ 1b0 <zero_loop+0x14>
-  f8:	e3003fff 	movw	r3, #4095	@ 0xfff
+000000a8 <set_loop>:
+  a8:	e1a02511 	lsl	r2, r1, r5
+  ac:	e1822413 	orr	r2, r2, r3, lsl r4
+  b0:	ee072f56 	mcr	15, 0, r2, cr7, cr6, {2}
+  b4:	e2833001 	add	r3, r3, #1
+  b8:	e1530006 	cmp	r3, r6
+  bc:	dafffff9 	ble	a8 <set_loop>
+  c0:	e2811001 	add	r1, r1, #1
+  c4:	e1510007 	cmp	r1, r7
+  c8:	dafffff5 	ble	a4 <way_loop>
+  cc:	e3580000 	cmp	r8, #0
+  d0:	1a000005 	bne	ec <invalidate_tlb>
+  d4:	e3a00002 	mov	r0, #2
+  d8:	ee400f10 	mcr	15, 2, r0, cr0, cr0, {0}
+  dc:	f57ff06f 	isb	sy
+  e0:	ee300f10 	mrc	15, 1, r0, cr0, cr0, {0}
+  e4:	e3a08001 	mov	r8, #1
+  e8:	ebffffe5 	bl	84 <clear_cache>
 
-000000fc <write_pte>:
-  fc:	e1802a03 	orr	r2, r0, r3, lsl #20
- 100:	e7812103 	str	r2, [r1, r3, lsl #2]
- 104:	e2533001 	subs	r3, r3, #1
- 108:	1afffffb 	bne	fc <write_pte>
- 10c:	e3c0000c 	bic	r0, r0, #12
- 110:	e3800004 	orr	r0, r0, #4
- 114:	e3c00a07 	bic	r0, r0, #28672	@ 0x7000
- 118:	e3800a05 	orr	r0, r0, #20480	@ 0x5000
- 11c:	e3800801 	orr	r0, r0, #65536	@ 0x10000
- 120:	e5810000 	str	r0, [r1]
- 124:	e3a01000 	mov	r1, #0
- 128:	ee021f50 	mcr	15, 0, r1, cr2, cr0, {2}
- 12c:	e59f107c 	ldr	r1, [pc, #124]	@ 1b0 <zero_loop+0x14>
- 130:	ee021f10 	mcr	15, 0, r1, cr2, cr0, {0}
- 134:	e59f1078 	ldr	r1, [pc, #120]	@ 1b4 <zero_loop+0x18>
- 138:	ee031f10 	mcr	15, 0, r1, cr3, cr0, {0}
- 13c:	ee111f10 	mrc	15, 0, r1, cr1, cr0, {0}
- 140:	e3811001 	orr	r1, r1, #1
- 144:	ee011f10 	mcr	15, 0, r1, cr1, cr0, {0}
- 148:	eb000009 	bl	174 <copy_data_to_ram>
- 14c:	eb00001e 	bl	1cc <main>
- 150:	ee101fb0 	mrc	15, 0, r1, cr0, cr0, {5}
- 154:	ee302f10 	mrc	15, 1, r2, cr0, cr0, {0}
- 158:	e3a000d0 	mov	r0, #208	@ 0xd0
- 15c:	e16ff000 	msr	SPSR_fsxc, r0
- 160:	e28fe004 	add	lr, pc, #4
- 164:	e1b0f00e 	movs	pc, lr
+000000ec <invalidate_tlb>:
+  ec:	ee081f17 	mcr	15, 0, r1, cr8, cr7, {0}
 
-00000168 <hang>:
- 168:	eafffffe 	b	168 <hang>
+000000f0 <mmu_set>:
+  f0:	e3a01000 	mov	r1, #0
+  f4:	ee111f10 	mrc	15, 0, r1, cr1, cr0, {0}
+  f8:	e3811b02 	orr	r1, r1, #2048	@ 0x800
+  fc:	ee011f10 	mcr	15, 0, r1, cr1, cr0, {0}
+ 100:	ee111f30 	mrc	15, 0, r1, cr1, cr0, {1}
+ 104:	e3811004 	orr	r1, r1, #4
+ 108:	ee011f30 	mcr	15, 0, r1, cr1, cr0, {1}
+ 10c:	f57ff04f 	dsb	sy
+ 110:	f57ff06f 	isb	sy
+ 114:	e3000de2 	movw	r0, #3554	@ 0xde2
+ 118:	e59f10b4 	ldr	r1, [pc, #180]	@ 1d4 <zero_loop+0x14>
+ 11c:	e3003fff 	movw	r3, #4095	@ 0xfff
 
-0000016c <usermode>:
- 16c:	ee101fb0 	mrc	15, 0, r1, cr0, cr0, {5}
- 170:	eafffffd 	b	16c <usermode>
+00000120 <write_pte>:
+ 120:	e1802a03 	orr	r2, r0, r3, lsl #20
+ 124:	e7812103 	str	r2, [r1, r3, lsl #2]
+ 128:	e2533001 	subs	r3, r3, #1
+ 12c:	1afffffb 	bne	120 <write_pte>
+ 130:	e3c0000c 	bic	r0, r0, #12
+ 134:	e3800004 	orr	r0, r0, #4
+ 138:	e3c00a07 	bic	r0, r0, #28672	@ 0x7000
+ 13c:	e3800a05 	orr	r0, r0, #20480	@ 0x5000
+ 140:	e3800801 	orr	r0, r0, #65536	@ 0x10000
+ 144:	e5810000 	str	r0, [r1]
+ 148:	e3a01000 	mov	r1, #0
+ 14c:	ee021f50 	mcr	15, 0, r1, cr2, cr0, {2}
+ 150:	e59f107c 	ldr	r1, [pc, #124]	@ 1d4 <zero_loop+0x14>
+ 154:	ee021f10 	mcr	15, 0, r1, cr2, cr0, {0}
+ 158:	e59f1078 	ldr	r1, [pc, #120]	@ 1d8 <zero_loop+0x18>
+ 15c:	ee031f10 	mcr	15, 0, r1, cr3, cr0, {0}
+ 160:	ee111f10 	mrc	15, 0, r1, cr1, cr0, {0}
+ 164:	e3811001 	orr	r1, r1, #1
+ 168:	ee011f10 	mcr	15, 0, r1, cr1, cr0, {0}
+ 16c:	eb000009 	bl	198 <copy_data_to_ram>
+ 170:	eb00001e 	bl	1f0 <main>
+ 174:	ee101fb0 	mrc	15, 0, r1, cr0, cr0, {5}
+ 178:	ee302f10 	mrc	15, 1, r2, cr0, cr0, {0}
+ 17c:	e3a000d0 	mov	r0, #208	@ 0xd0
+ 180:	e16ff000 	msr	SPSR_fsxc, r0
+ 184:	e28fe004 	add	lr, pc, #4
+ 188:	e1b0f00e 	movs	pc, lr
 
-00000174 <copy_data_to_ram>:
- 174:	e59f003c 	ldr	r0, [pc, #60]	@ 1b8 <zero_loop+0x1c>
- 178:	e59f103c 	ldr	r1, [pc, #60]	@ 1bc <zero_loop+0x20>
- 17c:	e59f203c 	ldr	r2, [pc, #60]	@ 1c0 <zero_loop+0x24>
+0000018c <hang>:
+ 18c:	eafffffe 	b	18c <hang>
 
-00000180 <copy_loop>:
- 180:	e1510002 	cmp	r1, r2
- 184:	34903004 	ldrcc	r3, [r0], #4
- 188:	34813004 	strcc	r3, [r1], #4
- 18c:	3afffffb 	bcc	180 <copy_loop>
- 190:	e59f102c 	ldr	r1, [pc, #44]	@ 1c4 <zero_loop+0x28>
- 194:	e59f202c 	ldr	r2, [pc, #44]	@ 1c8 <zero_loop+0x2c>
- 198:	e3a03000 	mov	r3, #0
+00000190 <usermode>:
+ 190:	ee101fb0 	mrc	15, 0, r1, cr0, cr0, {5}
+ 194:	eafffffd 	b	190 <usermode>
 
-0000019c <zero_loop>:
- 19c:	e1510002 	cmp	r1, r2
- 1a0:	34813004 	strcc	r3, [r1], #4
- 1a4:	3afffffc 	bcc	19c <zero_loop>
- 1a8:	e12fff1e 	bx	lr
- 1ac:	4000a010 	andmi	sl, r0, r0, lsl r0
- 1b0:	40000000 	andmi	r0, r0, r0
- 1b4:	55555555 	ldrbpl	r5, [r5, #-1365]	@ 0xfffffaab
- 1b8:	000002a0 	andeq	r0, r0, r0, lsr #5
- 1bc:	40004000 	andmi	r4, r0, r0
- 1c0:	40004000 	andmi	r4, r0, r0
- 1c4:	40004000 	andmi	r4, r0, r0
- 1c8:	4000400c 	andmi	r4, r0, ip
+00000198 <copy_data_to_ram>:
+ 198:	e59f003c 	ldr	r0, [pc, #60]	@ 1dc <zero_loop+0x1c>
+ 19c:	e59f103c 	ldr	r1, [pc, #60]	@ 1e0 <zero_loop+0x20>
+ 1a0:	e59f203c 	ldr	r2, [pc, #60]	@ 1e4 <zero_loop+0x24>
+
+000001a4 <copy_loop>:
+ 1a4:	e1510002 	cmp	r1, r2
+ 1a8:	34903004 	ldrcc	r3, [r0], #4
+ 1ac:	34813004 	strcc	r3, [r1], #4
+ 1b0:	3afffffb 	bcc	1a4 <copy_loop>
+ 1b4:	e59f102c 	ldr	r1, [pc, #44]	@ 1e8 <zero_loop+0x28>
+ 1b8:	e59f202c 	ldr	r2, [pc, #44]	@ 1ec <zero_loop+0x2c>
+ 1bc:	e3a03000 	mov	r3, #0
+
+000001c0 <zero_loop>:
+ 1c0:	e1510002 	cmp	r1, r2
+ 1c4:	34813004 	strcc	r3, [r1], #4
+ 1c8:	3afffffc 	bcc	1c0 <zero_loop>
+ 1cc:	e12fff1e 	bx	lr
+ 1d0:	4000a010 	andmi	sl, r0, r0, lsl r0
+ 1d4:	40000000 	andmi	r0, r0, r0
+ 1d8:	55555555 	ldrbpl	r5, [r5, #-1365]	@ 0xfffffaab
+ 1dc:	000002c4 	andeq	r0, r0, r4, asr #5
+ 1e0:	40004000 	andmi	r4, r0, r0
+ 1e4:	40004000 	andmi	r4, r0, r0
+ 1e8:	40004000 	andmi	r4, r0, r0
+ 1ec:	4000400c 	andmi	r4, r0, ip
 
 Disassembly of section .text:
 
-000001cc <main>:
- 1cc:	e52db008 	str	fp, [sp, #-8]!
- 1d0:	e58de004 	str	lr, [sp, #4]
- 1d4:	e28db004 	add	fp, sp, #4
- 1d8:	e3a01002 	mov	r1, #2
- 1dc:	e3a00001 	mov	r0, #1
- 1e0:	eb000019 	bl	24c <sum>
- 1e4:	e1a02000 	mov	r2, r0
- 1e8:	e3043000 	movw	r3, #16384	@ 0x4000
- 1ec:	e3443000 	movt	r3, #16384	@ 0x4000
- 1f0:	e5832000 	str	r2, [r3]
- 1f4:	e3043008 	movw	r3, #16392	@ 0x4008
- 1f8:	e3443000 	movt	r3, #16384	@ 0x4000
- 1fc:	e300227c 	movw	r2, #636	@ 0x27c
- 200:	e3402000 	movt	r2, #0
- 204:	e5832000 	str	r2, [r3]
- 208:	e3043008 	movw	r3, #16392	@ 0x4008
- 20c:	e3443000 	movt	r3, #16384	@ 0x4000
- 210:	e5932000 	ldr	r2, [r3]
- 214:	e3043000 	movw	r3, #16384	@ 0x4000
- 218:	e3443000 	movt	r3, #16384	@ 0x4000
- 21c:	e5933000 	ldr	r3, [r3]
- 220:	e1a00003 	mov	r0, r3
- 224:	e12fff32 	blx	r2
- 228:	e1a02000 	mov	r2, r0
- 22c:	e3043004 	movw	r3, #16388	@ 0x4004
+000001f0 <main>:
+ 1f0:	e52db008 	str	fp, [sp, #-8]!
+ 1f4:	e58de004 	str	lr, [sp, #4]
+ 1f8:	e28db004 	add	fp, sp, #4
+ 1fc:	e3a01002 	mov	r1, #2
+ 200:	e3a00001 	mov	r0, #1
+ 204:	eb000019 	bl	270 <sum>
+ 208:	e1a02000 	mov	r2, r0
+ 20c:	e3043000 	movw	r3, #16384	@ 0x4000
+ 210:	e3443000 	movt	r3, #16384	@ 0x4000
+ 214:	e5832000 	str	r2, [r3]
+ 218:	e3043008 	movw	r3, #16392	@ 0x4008
+ 21c:	e3443000 	movt	r3, #16384	@ 0x4000
+ 220:	e30022a0 	movw	r2, #672	@ 0x2a0
+ 224:	e3402000 	movt	r2, #0
+ 228:	e5832000 	str	r2, [r3]
+ 22c:	e3043008 	movw	r3, #16392	@ 0x4008
  230:	e3443000 	movt	r3, #16384	@ 0x4000
- 234:	e5832000 	str	r2, [r3]
- 238:	e320f000 	nop	{0}
- 23c:	e24bd004 	sub	sp, fp, #4
- 240:	e59db000 	ldr	fp, [sp]
- 244:	e28dd004 	add	sp, sp, #4
- 248:	e49df004 	pop	{pc}		@ (ldr pc, [sp], #4)
+ 234:	e5932000 	ldr	r2, [r3]
+ 238:	e3043000 	movw	r3, #16384	@ 0x4000
+ 23c:	e3443000 	movt	r3, #16384	@ 0x4000
+ 240:	e5933000 	ldr	r3, [r3]
+ 244:	e1a00003 	mov	r0, r3
+ 248:	e12fff32 	blx	r2
+ 24c:	e1a02000 	mov	r2, r0
+ 250:	e3043004 	movw	r3, #16388	@ 0x4004
+ 254:	e3443000 	movt	r3, #16384	@ 0x4000
+ 258:	e5832000 	str	r2, [r3]
+ 25c:	e320f000 	nop	{0}
+ 260:	e24bd004 	sub	sp, fp, #4
+ 264:	e59db000 	ldr	fp, [sp]
+ 268:	e28dd004 	add	sp, sp, #4
+ 26c:	e49df004 	pop	{pc}		@ (ldr pc, [sp], #4)
 
-0000024c <sum>:
- 24c:	e52db004 	push	{fp}		@ (str fp, [sp, #-4]!)
- 250:	e28db000 	add	fp, sp, #0
- 254:	e24dd00c 	sub	sp, sp, #12
- 258:	e50b0008 	str	r0, [fp, #-8]
- 25c:	e50b100c 	str	r1, [fp, #-12]
- 260:	e51b2008 	ldr	r2, [fp, #-8]
- 264:	e51b300c 	ldr	r3, [fp, #-12]
- 268:	e0823003 	add	r3, r2, r3
- 26c:	e1a00003 	mov	r0, r3
- 270:	e28bd000 	add	sp, fp, #0
- 274:	e49db004 	pop	{fp}		@ (ldr fp, [sp], #4)
- 278:	e12fff1e 	bx	lr
-
-0000027c <fun_sq>:
- 27c:	e52db004 	push	{fp}		@ (str fp, [sp, #-4]!)
- 280:	e28db000 	add	fp, sp, #0
- 284:	e24dd00c 	sub	sp, sp, #12
- 288:	e50b0008 	str	r0, [fp, #-8]
- 28c:	e320f000 	nop	{0}
+00000270 <sum>:
+ 270:	e52db004 	push	{fp}		@ (str fp, [sp, #-4]!)
+ 274:	e28db000 	add	fp, sp, #0
+ 278:	e24dd00c 	sub	sp, sp, #12
+ 27c:	e50b0008 	str	r0, [fp, #-8]
+ 280:	e50b100c 	str	r1, [fp, #-12]
+ 284:	e51b2008 	ldr	r2, [fp, #-8]
+ 288:	e51b300c 	ldr	r3, [fp, #-12]
+ 28c:	e0823003 	add	r3, r2, r3
  290:	e1a00003 	mov	r0, r3
  294:	e28bd000 	add	sp, fp, #0
  298:	e49db004 	pop	{fp}		@ (ldr fp, [sp], #4)
  29c:	e12fff1e 	bx	lr
+
+000002a0 <fun_sq>:
+ 2a0:	e52db004 	push	{fp}		@ (str fp, [sp, #-4]!)
+ 2a4:	e28db000 	add	fp, sp, #0
+ 2a8:	e24dd00c 	sub	sp, sp, #12
+ 2ac:	e50b0008 	str	r0, [fp, #-8]
+ 2b0:	e320f000 	nop	{0}
+ 2b4:	e1a00003 	mov	r0, r3
+ 2b8:	e28bd000 	add	sp, fp, #0
+ 2bc:	e49db004 	pop	{fp}		@ (ldr fp, [sp], #4)
+ 2c0:	e12fff1e 	bx	lr
 
 Disassembly of section .ARM.attributes:
 
@@ -246,7 +259,7 @@ Disassembly of section .comment:
 Disassembly of section .debug_line:
 
 00000000 <.debug_line>:
-   0:	000000bd 	strheq	r0, [r0], -sp
+   0:	000000c6 	andeq	r0, r0, r6, asr #1
    4:	00040005 	andeq	r0, r4, r5
    8:	0000002a 	andeq	r0, r0, sl, lsr #32
    c:	fb010102 	blx	4041e <STACK_SIZE+0x3f41e>
@@ -269,55 +282,56 @@ Disassembly of section .debug_line:
   50:	312f2f31 			@ <UNDEFINED> instruction: 0x312f2f31
   54:	312f2f2f 			@ <UNDEFINED> instruction: 0x312f2f2f
   58:	2f2f312f 	svccs	0x002f312f
-  5c:	312f3131 			@ <UNDEFINED> instruction: 0x312f3131
-  60:	2f312f2f 	svccs	0x00312f2f
-  64:	2f303031 	svccs	0x00303031
-  68:	2f2f302f 	svccs	0x002f302f
-  6c:	312f2f30 			@ <UNDEFINED> instruction: 0x312f2f30
-  70:	2f2f2f32 	svccs	0x002f2f32
-  74:	2f2f2f31 	svccs	0x002f2f31
-  78:	2f2f312f 	svccs	0x002f312f
-  7c:	2f2f2f30 	svccs	0x002f2f30
-  80:	2f2f2f31 	svccs	0x002f2f31
-  84:	2f312f2f 	svccs	0x00312f2f
-  88:	2f302f2f 	svccs	0x00302f2f
-  8c:	322f2f31 	eorcc	r2, pc, #49, 30	@ 0xc4
-  90:	2f2f2f30 	svccs	0x002f2f30
-  94:	302f2f2f 	eorcc	r2, pc, pc, lsr #30
-  98:	0a032f31 	beq	cbd64 <STACK_SIZE+0xcad64>
-  9c:	302f2f2e 	eorcc	r2, pc, lr, lsr #30
-  a0:	302f2f2f 	eorcc	r2, pc, pc, lsr #30
-  a4:	2f302f2f 	svccs	0x00302f2f
-  a8:	dc03302f 	stcle	0, cr3, [r3], {47}	@ 0x2f
-  ac:	db032e7e 	blle	cbaac <STACK_SIZE+0xcaaac>
-  b0:	16032e00 	strne	r2, [r3], -r0, lsl #28
-  b4:	2e22032e 	cdpcs	3, 2, cr0, cr2, cr14, {1}
-  b8:	2f352f2f 	svccs	0x00352f2f
-  bc:	01000202 	tsteq	r0, r2, lsl #4
-  c0:	00005601 	andeq	r5, r0, r1, lsl #12
-  c4:	1d000300 	stcne	3, cr0, [r0, #-0]
-  c8:	02000000 	andeq	r0, r0, #0
-  cc:	0d0efb01 	vstreq	d15, [lr, #-4]
-  d0:	01010100 	mrseq	r0, (UNDEF: 17)
-  d4:	00000001 	andeq	r0, r0, r1
-  d8:	01000001 	tsteq	r0, r1
-  dc:	69616d00 	stmdbvs	r1!, {r8, sl, fp, sp, lr}^
-  e0:	00632e6e 	rsbeq	r2, r3, lr, ror #28
-  e4:	00000000 	andeq	r0, r0, r0
-  e8:	05000105 	streq	r0, [r0, #-261]	@ 0xfffffefb
-  ec:	0001cc02 	andeq	ip, r1, r2, lsl #24
-  f0:	09051a00 	stmdbeq	r5, {r9, fp, ip}
-  f4:	00070567 	andeq	r0, r7, r7, ror #10
-  f8:	82010402 	andhi	r0, r1, #33554432	@ 0x2000000
-  fc:	05670a05 	strbeq	r0, [r7, #-2565]!	@ 0xfffff5fb
- 100:	07059f09 	streq	r9, [r5, -r9, lsl #30]
- 104:	01040200 	mrseq	r0, R12_usr
- 108:	01052008 	tsteq	r5, r8
- 10c:	0b05a168 	bleq	1686b4 <STACK_SIZE+0x1676b4>
- 110:	6701059f 			@ <UNDEFINED> instruction: 0x6701059f
- 114:	0a028485 	beq	a1330 <STACK_SIZE+0xa0330>
- 118:	Address 0x118 is out of bounds.
-
+  5c:	2f313031 	svccs	0x00313031
+  60:	312f2f31 			@ <UNDEFINED> instruction: 0x312f2f31
+  64:	3030312f 	eorscc	r3, r0, pc, lsr #2
+  68:	2f302f2f 	svccs	0x00302f2f
+  6c:	2f2f302f 	svccs	0x002f302f
+  70:	2f312f30 	svccs	0x00312f30
+  74:	2f2f312f 	svccs	0x002f312f
+  78:	2f2f3232 	svccs	0x002f3232
+  7c:	2f2f312f 	svccs	0x002f312f
+  80:	2f312f2f 	svccs	0x00312f2f
+  84:	2f2f302f 	svccs	0x002f302f
+  88:	2f2f312f 	svccs	0x002f312f
+  8c:	312f2f2f 			@ <UNDEFINED> instruction: 0x312f2f2f
+  90:	302f2f2f 	eorcc	r2, pc, pc, lsr #30
+  94:	2f2f312f 	svccs	0x002f312f
+  98:	2f2f3032 	svccs	0x002f3032
+  9c:	2f2f2f2f 	svccs	0x002f2f2f
+  a0:	032f3130 			@ <UNDEFINED> instruction: 0x032f3130
+  a4:	2f2f2e0a 	svccs	0x002f2e0a
+  a8:	2f2f2f30 	svccs	0x002f2f30
+  ac:	302f2f30 	eorcc	r2, pc, r0, lsr pc	@ <UNPREDICTABLE>
+  b0:	03302f2f 	teqeq	r0, #47, 30	@ 0xbc
+  b4:	032e7ecc 			@ <UNDEFINED> instruction: 0x032e7ecc
+  b8:	032e00eb 			@ <UNDEFINED> instruction: 0x032e00eb
+  bc:	22032e16 	andcs	r2, r3, #352	@ 0x160
+  c0:	352f2f2e 	strcc	r2, [pc, #-3886]!	@ fffff19a <_stack_top+0xbfff518a>
+  c4:	0002022f 	andeq	r0, r2, pc, lsr #4
+  c8:	00560101 	subseq	r0, r6, r1, lsl #2
+  cc:	00030000 	andeq	r0, r3, r0
+  d0:	0000001d 	andeq	r0, r0, sp, lsl r0
+  d4:	0efb0102 	cdpeq	1, 15, cr0, cr11, cr2, {0}
+  d8:	0101000d 	tsteq	r1, sp
+  dc:	00000101 	andeq	r0, r0, r1, lsl #2
+  e0:	00000100 	andeq	r0, r0, r0, lsl #2
+  e4:	616d0001 	cmnvs	sp, r1
+  e8:	632e6e69 			@ <UNDEFINED> instruction: 0x632e6e69
+  ec:	00000000 	andeq	r0, r0, r0
+  f0:	00010500 	andeq	r0, r1, r0, lsl #10
+  f4:	01f00205 	mvnseq	r0, r5, lsl #4
+  f8:	051a0000 	ldreq	r0, [sl, #-0]
+  fc:	07056709 	streq	r6, [r5, -r9, lsl #14]
+ 100:	01040200 	mrseq	r0, R12_usr
+ 104:	670a0582 	strvs	r0, [sl, -r2, lsl #11]
+ 108:	059f0905 	ldreq	r0, [pc, #2309]	@ a15 <_data_load+0x751>
+ 10c:	04020007 	streq	r0, [r2], #-7
+ 110:	05200801 	streq	r0, [r0, #-2049]!	@ 0xfffff7ff
+ 114:	05a16801 	streq	r6, [r1, #2049]!	@ 0x801
+ 118:	01059f0b 	tsteq	r5, fp, lsl #30
+ 11c:	02848567 	addeq	r8, r4, #432013312	@ 0x19c00000
+ 120:	0101000a 	tsteq	r1, sl
 
 Disassembly of section .debug_line_str:
 
@@ -351,7 +365,7 @@ Disassembly of section .debug_info:
    8:	00000000 	andeq	r0, r0, r0
    c:	00000001 	andeq	r0, r0, r1
   10:	00000000 	andeq	r0, r0, r0
-  14:	0003cc00 	andeq	ip, r3, r0, lsl #24
+  14:	0003f000 	andeq	pc, r3, r0
   18:	07000000 	streq	r0, [r0, -r0]
   1c:	4a000000 	bmi	24 <reset_handler+0x20>
   20:	01000000 	mrseq	r0, (UNDEF: 0)
@@ -363,9 +377,9 @@ Disassembly of section .debug_info:
   38:	00031647 	andeq	r1, r3, r7, asr #12
   3c:	000000bb 	strheq	r0, [r0], -fp
   40:	00000007 	andeq	r0, r0, r7
-  44:	000001cc 	andeq	r0, r0, ip, asr #3
+  44:	000001f0 	strdeq	r0, [r0], -r0	@ <UNPREDICTABLE>
   48:	000000d4 	ldrdeq	r0, [r0], -r4
-  4c:	000000c1 	andeq	r0, r0, r1, asr #1
+  4c:	000000ca 	andeq	r0, r0, sl, asr #1
   50:	04006302 	streq	r6, [r0], #-770	@ 0xfffffcfe
   54:	00000040 	andeq	r0, r0, r0, asr #32
   58:	40000305 	andmi	r0, r0, r5, lsl #6
@@ -385,10 +399,10 @@ Disassembly of section .debug_info:
   90:	05000000 	streq	r0, [r0, #-0]
   94:	00400803 	subeq	r0, r0, r3, lsl #16
   98:	53040940 	movwpl	r0, #18752	@ 0x4940
-  9c:	0a000000 	beq	a4 <set_loop>
+  9c:	0a000000 	beq	a4 <way_loop>
   a0:	00000058 	andeq	r0, r0, r8, asr r0
   a4:	39051501 	stmdbcc	r5, {r0, r8, sl, ip}
-  a8:	7c000000 	stcvc	0, cr0, [r0], {-0}
+  a8:	a0000000 	andge	r0, r0, r0
   ac:	24000002 	strcs	r0, [r0], #-2
   b0:	01000000 	mrseq	r0, (UNDEF: 0)
   b4:	0000a19c 	muleq	r0, ip, r1
@@ -398,7 +412,7 @@ Disassembly of section .debug_info:
   c4:	730b0074 	movwvc	r0, #45172	@ 0xb074
   c8:	01006d75 	tsteq	r0, r5, ror sp
   cc:	00390510 	eorseq	r0, r9, r0, lsl r5
-  d0:	024c0000 	subeq	r0, ip, #0
+  d0:	02700000 	rsbseq	r0, r0, #0
   d4:	00300000 	eorseq	r0, r0, r0
   d8:	9c010000 	stcls	0, cr0, [r1], {-0}
   dc:	000000d4 	ldrdeq	r0, [r0], -r4
@@ -410,7 +424,7 @@ Disassembly of section .debug_info:
   f4:	70910200 	addsvc	r0, r1, r0, lsl #4
   f8:	00b10c00 	adcseq	r0, r1, r0, lsl #24
   fc:	08010000 	stmdaeq	r1, {}	@ <UNPREDICTABLE>
- 100:	0001cc06 	andeq	ip, r1, r6, lsl #24
+ 100:	0001f006 	andeq	pc, r1, r6
  104:	00008000 	andeq	r8, r0, r0
  108:	009c0100 	addseq	r0, ip, r0, lsl #2
 
@@ -483,13 +497,13 @@ Disassembly of section .debug_aranges:
    4:	00000002 	andeq	r0, r0, r2
    8:	00040000 	andeq	r0, r4, r0
 	...
-  14:	000001cc 	andeq	r0, r0, ip, asr #3
+  14:	000001f0 	strdeq	r0, [r0], -r0	@ <UNPREDICTABLE>
 	...
   20:	0000001c 	andeq	r0, r0, ip, lsl r0
   24:	00250002 	eoreq	r0, r5, r2
   28:	00040000 	andeq	r0, r4, r0
   2c:	00000000 	andeq	r0, r0, r0
-  30:	000001cc 	andeq	r0, r0, ip, asr #3
+  30:	000001f0 	strdeq	r0, [r0], -r0	@ <UNPREDICTABLE>
   34:	000000d4 	ldrdeq	r0, [r0], -r4
 	...
 
@@ -556,7 +570,7 @@ Disassembly of section .debug_frame:
    c:	000d0c0e 	andeq	r0, sp, lr, lsl #24
   10:	00000024 	andeq	r0, r0, r4, lsr #32
   14:	00000000 	andeq	r0, r0, r0
-  18:	000001cc 	andeq	r0, r0, ip, asr #3
+  18:	000001f0 	strdeq	r0, [r0], -r0	@ <UNPREDICTABLE>
   1c:	00000080 	andeq	r0, r0, r0, lsl #1
   20:	8b080e42 	blhi	203930 <STACK_SIZE+0x202930>
   24:	44018e02 	strmi	r8, [r1], #-3586	@ 0xfffff1fe
@@ -566,7 +580,7 @@ Disassembly of section .debug_frame:
   34:	000ecf42 	andeq	ip, lr, r2, asr #30
   38:	0000001c 	andeq	r0, r0, ip, lsl r0
   3c:	00000000 	andeq	r0, r0, r0
-  40:	0000024c 	andeq	r0, r0, ip, asr #4
+  40:	00000270 	andeq	r0, r0, r0, ror r2
   44:	00000030 	andeq	r0, r0, r0, lsr r0
   48:	8b040e42 	blhi	103958 <STACK_SIZE+0x102958>
   4c:	0b0d4201 	bleq	350858 <STACK_SIZE+0x34f858>
@@ -574,7 +588,7 @@ Disassembly of section .debug_frame:
   54:	00000ecb 	andeq	r0, r0, fp, asr #29
   58:	0000001c 	andeq	r0, r0, ip, lsl r0
   5c:	00000000 	andeq	r0, r0, r0
-  60:	0000027c 	andeq	r0, r0, ip, ror r2
+  60:	000002a0 	andeq	r0, r0, r0, lsr #5
   64:	00000024 	andeq	r0, r0, r4, lsr #32
   68:	8b040e42 	blhi	103978 <STACK_SIZE+0x102978>
   6c:	0b0d4201 	bleq	350878 <STACK_SIZE+0x34f878>

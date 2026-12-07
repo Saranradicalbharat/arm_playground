@@ -5,6 +5,13 @@ arm-none-eabi-readelf -a boot.elf > boot_readelf.txt
 arm-none-eabi-objdump -D boot.elf > boot_dis.txt
 
 
+Cache:
+L1 data cache:
+CCSIDR = 0x701FE00A
+L2 data cache:
+CCSIDR = 0x711FE07A
+
+
 MMU:
 
 L1 page table:

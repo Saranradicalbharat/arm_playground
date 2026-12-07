@@ -48,7 +48,9 @@ reset_handler:
 
     @ 2. Read CCSIDR for L1 Data Cache
     mrc p15, 1, r0, c0, c0, 0   @ r0 = CCSIDR
-
+    
+    mov r8, #0
+clear_cache:
     @ 3. Calculate LineSize shift: log2(LineSize in bytes) = (CCSIDR[2:0] + 4)
     and r1, r0, #0x7            @ r1 = CCSIDR[2:0]
     add r4, r1, #4              @ r4 = Set shift (e.g., 2 + 4 = 6 for 64-byte line)
@@ -79,6 +81,20 @@ set_loop:
     cmp r1, r7
     ble way_loop
 
+    cmp r8, #0
+    bne invalidate_tlb
+
+    @ do it again for L2 unified Cache
+    mov r0, #2
+    mcr p15, 2, r0, c0, c0, 0   @ Write CSSELR
+    isb                         @ Ensure CSSELR write takes effect
+
+    @ 2. Read CCSIDR for L2 Data Cache
+    mrc p15, 1, r0, c0, c0, 0   @ r0 = CCSIDR
+    mov r8, #1
+    bl clear_cache
+
+invalidate_tlb:
     @ Invalidate TLB
     mcr p15, 0, r1, c8, c7, 0
 
